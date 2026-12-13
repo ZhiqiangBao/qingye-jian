@@ -19,12 +19,10 @@ from __future__ import annotations
 
 import os
 import signal
-import socket
 import subprocess
 import sys
 import threading
 import time
-import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -127,62 +125,17 @@ STOP_EVENT = threading.Event()
 
 
 # ---------------------------------------------------------------------------
-# 原生文件夹选择器：覆盖 server.py 的 tkinter 实现。
-# tkinter 在非主线程（服务线程）里创建 Tk 存在风险，改用 .NET FolderBrowserDialog
-# 跑在独立 STA 线程上，更稳；.NET 不可用时回退到原 tkinter 实现。
-# ---------------------------------------------------------------------------
+# 保存 PDF 和手账备份时使用系统保存对话框。
 _DOTNET_PICKER = False
 try:
     import clr  # noqa: F401
     clr.AddReference("System.Windows.Forms")
     from System.Threading import Thread as _NetThread, ThreadStart, ApartmentState  # noqa: F401
-    from System.Windows.Forms import FolderBrowserDialog, DialogResult  # noqa: F401
     _DOTNET_PICKER = True
 except Exception:
     _DOTNET_PICKER = False
 
-# 保存原始 tkinter 选择器，作为回退
-_tk_pick_workspace_folder = qy.pick_workspace_folder
 
-
-def _pick_folder_dotnet(initial: str) -> Path | None:
-    """在独立 STA 线程上弹出 .NET 原生文件夹选择框。"""
-    box: dict = {"path": None}
-
-    def _run() -> None:
-        try:
-            dlg = FolderBrowserDialog()
-            dlg.Description = "选择 Markdown 工作区文件夹"
-            dlg.ShowNewFolderButton = True
-            if initial and Path(initial).is_dir():
-                dlg.SelectedPath = str(Path(initial).resolve())
-            if dlg.ShowDialog() == DialogResult.OK:
-                box["path"] = str(dlg.SelectedPath)
-        except Exception:
-            box["path"] = None
-
-    t = _NetThread(ThreadStart(_run))
-    t.SetApartmentState(ApartmentState.STA)
-    t.Start()
-    t.Join()
-    p = box.get("path")
-    return Path(p).resolve() if p else None
-
-
-def _patched_pick_workspace_folder(initial: str | None = None) -> Path | None:
-    start = initial or str(qy.workspace_root())
-    if _DOTNET_PICKER:
-        return _pick_folder_dotnet(start)
-    return _tk_pick_workspace_folder(start)
-
-
-# 用更稳的方案替换 server 模块里的选择器（Handler 调用时取的是模块全局，故生效）
-qy.pick_workspace_folder = _patched_pick_workspace_folder
-
-
-# ---------------------------------------------------------------------------
-# JS 桥：让界面里的「退出」按钮（调 window.close()）能真正关闭原生窗口。
-# ---------------------------------------------------------------------------
 class JsApi:
     def __init__(self) -> None:
         self._window = None
@@ -268,21 +221,6 @@ class JsApi:
                 pass
         return True
 
-    # ---------- 导出 / 下载 桥 ----------
-    # WebView2 默认不处理 <a download>.click() 下载，也不支持 File System Access API
-    # (window.showSaveFilePicker)，更不会响应 window.open 打开新标签页。
-    # app.js 在桌面模式下直接调用以下方法，不依赖浏览器 API polyfill：
-    #   1. save_pdf_vector(html, filename) → 无头矢量生成 PDF + 原生保存对话框
-    #   2. save_blob(b64_data, filename) → 解码 base64 + 原生保存对话框（位图 PDF / 其他文件）
-    #   3. open_html_in_browser(b64_html) → 写临时 HTML 到服务目录，用系统浏览器打开
-    def log_line(self, msg: str) -> bool:
-        """让 JS 端往日志文件里写一行，方便诊断。"""
-        try:
-            qy.log_line(str(msg))
-        except Exception:
-            pass
-        return True
-
     def _save_dialog(self, suggested_name: str) -> str:
         """弹原生保存对话框，返回用户选择的完整路径；取消返回空字符串。"""
         if _DOTNET_PICKER:
@@ -331,7 +269,6 @@ class JsApi:
     def save_pdf_vector(self, html: str, filename: str) -> str:
         """矢量 PDF：调 server 无头打印生成 PDF → 原生保存对话框 → 写文件。
         返回: 成功=保存路径, 取消="", 失败="ERROR: ..."。"""
-        import base64, uuid
         try:
             qy.log_line(f"save_pdf_vector: html len={len(html)}, filename={filename}")
             pdf_bytes = qy.render_html_to_pdf(html)
@@ -349,7 +286,7 @@ class JsApi:
             return f"ERROR: {e}"
 
     def save_blob(self, b64_data: str, filename: str) -> str:
-        """位图 PDF / 任意文件：解码 base64 → 原生保存对话框 → 写文件。
+        """手账备份、模板或文字文件，使用原生保存对话框 → 写文件。
         返回: 成功=保存路径, 取消="", 失败="ERROR: ..."。"""
         import base64
         try:
@@ -367,34 +304,6 @@ class JsApi:
             qy.log_line(f"save_blob err: {e}")
             return f"ERROR: {e}"
 
-    def open_html_in_browser(self, b64_html: str) -> str:
-        """导出页：解码 HTML → 写到服务目录 → 用系统默认浏览器打开。
-        系统浏览器支持 window.print() 和 <a download>，完美适配打印和下载。
-        返回: 成功=打开的 URL, 失败="ERROR: ..."。"""
-        import base64, uuid, webbrowser
-        try:
-            html = base64.b64decode(b64_html).decode("utf-8")
-            qy.log_line(f"open_html_in_browser: html len={len(html)}")
-            token = uuid.uuid4().hex[:12]
-            html_name = f"__export_preview_{token}.html"
-            html_path = qy.APP_ROOT / html_name
-            html_path.write_text(html, encoding="utf-8")
-            url = f"http://{HOST}:{qy.PORT}/{html_name}"
-            qy.log_line(f"open_html_in_browser: opening {url}")
-            webbrowser.open(url)
-            # 5 分钟后清理临时文件（给用户足够时间打印/下载）
-            def _cleanup():
-                time.sleep(300)
-                try:
-                    html_path.unlink(missing_ok=True)
-                except Exception:
-                    pass
-            threading.Thread(target=_cleanup, daemon=True).start()
-            return url
-        except Exception as e:
-            qy.log_line(f"open_html_in_browser err: {e}")
-            return f"ERROR: {e}"
-
 
 # 无边框窗口注入：自定义标题栏 + 拖动区域标记 + Ctrl+滚轮缩放 + window.close 转发
 _FRAMELESS_JS = r"""(function(){
@@ -409,26 +318,15 @@ style.textContent=[
 '.qj-tb-btn{width:42px;height:32px;border:none;background:transparent;color:#666;font-size:13px;font-family:system-ui,sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background .15s;color:#555;}',
 '.qj-tb-btn:hover{background:rgba(0,0,0,.12);}',
 '.qj-tb-close:hover{background:#e81123;color:#fff;}',
-/* 顶栏拖动条：仅此区域可拖窗口。勿开 easy_drag，否则全局 mousedown 会抢走成品页勾选 */
+/* 只有顶部空白区域可以拖动窗口。 */
 '.qj-drag-strip{position:fixed;top:0;left:0;right:120px;height:28px;z-index:999990;cursor:grab;}',
-'.qj-drag-hint{position:fixed;top:7px;left:50%;transform:translateX(-50%);z-index:999998;font-size:11px;color:rgba(85,85,85,.5);pointer-events:none;user-select:none;white-space:nowrap;}',
-'.topbar{padding-right:132px;box-sizing:border-box;}',
 '::-webkit-scrollbar{width:6px;height:6px;}',
 '::-webkit-scrollbar-thumb{background:rgba(0,0,0,.18);border-radius:3px;}',
 '::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.3);}',
 '::-webkit-scrollbar-track{background:transparent;}',
-'/* 迷你模式：窗口缩小时只显示此刻这一页+成品页 */',
 '@media (max-width:680px),(max-height:520px){',
-'.desk,.spiral,.skin-decor-layer,.topbar,.theme-rail,.font-rail,.sticker-rail,.files,.editor-pane,.status,.page-nav{display:none!important;}',
-'.notebook{display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;height:100vh!important;width:100vw!important;padding:2px!important;margin:0!important;border:none!important;box-shadow:none!important;overflow:hidden!important;gap:2px!important;}',
-'.nowbar{flex:1 1 160px!important;padding:4px 8px!important;margin:0!important;min-height:0!important;overflow:auto!important;}',
-'.layout{flex:2 1 200px!important;display:flex!important;padding:0!important;margin:0!important;min-height:0!important;overflow:hidden!important;}',
-'.workspace{flex:1 1 auto!important;display:flex!important;flex-direction:column!important;padding:0!important;margin:0!important;min-height:0!important;}',
-'.preview-pane{flex:1 1 auto!important;overflow:auto!important;padding:2px!important;margin:0!important;min-height:0!important;}',
-'.page-stage{height:100%!important;}',
 '.qj-titlebar{height:24px!important;}',
 '.qj-tb-btn{width:32px!important;height:24px!important;font-size:11px!important;}',
-'.qj-drag-hint{display:none!important;}',
 '}'
 ].join('');
 (document.head||document.documentElement).appendChild(style);
@@ -448,11 +346,6 @@ function mount(){
  strip.title='拖动此处移动窗口';
  document.body.appendChild(strip);
  document.body.appendChild(bar);
- var hint=document.createElement('div');
- hint.className='qj-drag-hint';
- hint.textContent='顶部空白条拖动 · Ctrl+滚轮缩放窗口';
- document.body.appendChild(hint);
- markNoDrag();
 }
 mount();
 
@@ -471,19 +364,6 @@ bar.querySelectorAll('.qj-tb-btn').forEach(function(b){b.setAttribute('data-no-d
 // ---- window.close 转发 ----
 window.close=function(){try{window.pywebview.api.close_window();}catch(e){}};
 
-// ---- 给交互元素打 data-no-drag，避免点按钮/输入时触发窗口拖动 ----
-function markNoDrag(){
- var sels='button,input,textarea,a,select,[contenteditable],label,.list-item,.task-item,.markdown-body,.preview,#preview,.page-stage,.modal,.modal-content,.stickers-palette,.progress-wrap,.editor-area,.file-tree,.toolbar,.petal,.spiral,.qj-tb-btn';
- try{document.querySelectorAll(sels).forEach(function(el){
-  el.setAttribute('data-no-drag','');
- });}catch(e){}
-}
-markNoDrag();
-if(!document.getElementById("app"))try{
- var mo=new MutationObserver(function(){markNoDrag();});
- mo.observe(document.documentElement,{childList:true,subtree:true});
-}catch(e){}
-
 // ---- 滚轮/触控板 → 缩放窗口 ----
 // 1) 标题栏区域：滚轮直接缩放（不需要 Ctrl）
 // 2) 内容区域：Ctrl+滚轮缩放（避免与页面滚动冲突）
@@ -501,7 +381,6 @@ document.addEventListener('wheel',function(e){
  doResize(e);
 },{passive:false});
 
-// ---- 导出 / 下载：app.js 在桌面模式下直接调 pywebview.api，无需 polyfill ----
 })();"""
 
 
@@ -509,21 +388,12 @@ document.addEventListener('wheel',function(e){
 # HTTP 服务：在后台守护线程启动。
 # Windows 上 SO_REUSEADDR 会让 bind 在端口被占用时也“成功”（双绑），导致请求
 # 被路由到已在运行的旧实例。这里用 allow_reuse_address=False 的子类，并从首选
-# 端口起递增寻找真正空闲的端口；同步更新 qy.PORT，使 PDF 导出等用对端口。
+# 端口起递增寻找真正空闲的端口。
 # ---------------------------------------------------------------------------
 class _ExclusiveHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
     request_queue_size = 32
-
-    def shutdown(self) -> None:
-        """避免 server.py 里 /api/shutdown 与窗口关闭重复调用时死锁。"""
-        if STOP_EVENT.is_set():
-            return
-        try:
-            super().shutdown()
-        except Exception:
-            pass
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
         """closing/shutdown 期间 selector.select 可能抛 WSAENOTSOCK 10038，吞掉即可。"""
@@ -538,12 +408,6 @@ class _ExclusiveHTTPServer(ThreadingHTTPServer):
 
 
 def start_server() -> tuple[ThreadingHTTPServer, int] | None:
-    qy.seed_runtime_files()
-    qy.TEMPLATES_DIR.mkdir(exist_ok=True)
-    qy.SKINS_DIR.mkdir(exist_ok=True)
-    qy.HELP_DIR.mkdir(exist_ok=True)
-    qy.load_workspace_root()
-
     httpd = None
     chosen_port = PORT
     for offset in range(40):
@@ -558,12 +422,10 @@ def start_server() -> tuple[ThreadingHTTPServer, int] | None:
         qy.log_line(f"从端口 {PORT} 起连续 40 个端口均不可用")
         return None
 
-    qy.PORT = chosen_port  # server.render_html_to_pdf 等据此拼 URL
     threading.Thread(
         target=httpd.serve_forever, name="qingye-http", daemon=True
     ).start()
     qy.log_line(f"App folder: {qy.APP_ROOT}")
-    qy.log_line(f"Workspace: {qy.workspace_root()}")
     qy.log_line(f"Open: http://{HOST}:{chosen_port}/  (port={chosen_port})")
     return httpd, chosen_port
 
@@ -678,7 +540,7 @@ def _shutdown_cleanup(httpd: ThreadingHTTPServer | None, api: JsApi) -> None:
         return  # 保证只跑一次
     STOP_EVENT.set()
 
-    # 1. 停止 HTTP 主循环（用户点界面「退出」时 server.py 自己的 _stop 已跑过，允许重复）
+    # 1. 停止 HTTP 主循环。
     # shutdown 通过内部 Event 让 serve_forever 干净退出，不会打断正在处理的请求。
     if httpd is not None:
         try:
@@ -714,20 +576,6 @@ def _force_exit_after_deadline(deadline_s: float) -> None:
     os._exit(0)
 
 
-def _launch_open_md() -> Path | None:
-    """从命令行 /「打开方式」解析要打开的 .md 文件。"""
-    for raw in sys.argv[1:]:
-        if not raw or raw.startswith("-"):
-            continue
-        try:
-            path = Path(raw).expanduser().resolve()
-        except Exception:
-            continue
-        if path.is_file() and path.suffix.lower() == ".md":
-            return path
-    return None
-
-
 def main() -> None:
     # Ctrl+C：直接触发 stop+强退（bat 脚本里 ctrl+c 时生效）
     def _sigint(_signum, _frame):
@@ -741,8 +589,6 @@ def main() -> None:
     except Exception:
         pass
 
-    open_md = _launch_open_md()
-
     started = start_server()
     if started is None:
         _alert(
@@ -752,19 +598,6 @@ def main() -> None:
         sys.exit(1)
     httpd, chosen_port = started
     base_url = f"http://{HOST}:{chosen_port}/"
-    open_rel = ""
-    if open_md is not None:
-        try:
-            qy.save_workspace_root(open_md.parent)
-            open_rel = open_md.name
-            base_url = (
-                f"http://{HOST}:{chosen_port}/"
-                f"?open={urllib.parse.quote(open_rel)}"
-            )
-            qy.log_line(f"Launch open: {open_md} (workspace={open_md.parent})")
-        except Exception as exc:
-            qy.log_line(f"Launch open failed: {exc}")
-
     if not _wait_for_server(f"http://{HOST}:{chosen_port}/"):
         _alert("本地服务启动超时，请重试。")
         try:
@@ -787,7 +620,7 @@ def main() -> None:
         text_select=True,
         js_api=api,
         frameless=True,
-        # 默认 easy_drag 会在任意 mousedown 上拖窗口，成品页 checkbox 点不到
+        # 只有标题栏可以拖动窗口，纸面保留书写与绘图手势。
         easy_drag=False,
     )
     api._bind(window)

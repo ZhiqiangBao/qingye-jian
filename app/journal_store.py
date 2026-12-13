@@ -43,7 +43,6 @@ def _connect():
             id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(book,id)
         );
         CREATE TABLE IF NOT EXISTS assets(id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS stickers(path TEXT PRIMARY KEY, body TEXT NOT NULL);
     """)
     return db
 
@@ -109,11 +108,11 @@ def _asset(db, payload):
     return {"id": key}
 
 
-def request(action: str, payload: dict, workspace: Path | None = None) -> dict:
+def request(action: str, payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("无效的数据")
     with closing(_connect()) as db, db:
-        if action in ("save", "asset-put", "stickers-put"):
+        if action in ("save", "asset-put"):
             db.execute("BEGIN IMMEDIATE")
         else:
             db.execute("BEGIN")
@@ -145,16 +144,4 @@ def request(action: str, payload: dict, workspace: Path | None = None) -> dict:
             if not row:
                 raise ValueError("手账图片缺失")
             return {"data": row[0]}
-        if action in ("stickers", "stickers-put") and workspace:
-            doc = (workspace / payload["path"]).resolve()
-            if not doc.is_relative_to(workspace.resolve()) or doc.suffix.lower() != ".md":
-                raise ValueError("无效的文档位置")
-            key = os.path.normcase(str(doc))
-            if action == "stickers-put":
-                if not isinstance(payload["items"], list):
-                    raise ValueError("无效的贴纸")
-                db.execute("INSERT OR REPLACE INTO stickers VALUES (?,?)", (key, _json(payload["items"])))
-                return {"ok": True}
-            row = db.execute("SELECT body FROM stickers WHERE path=?", (key,)).fetchone()
-            return {"items": json.loads(row[0]) if row else None}
         raise ValueError("未知的手账操作")

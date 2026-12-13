@@ -431,12 +431,7 @@ function showShelf() {
   );
   set(shelf, header, grid);
   paint();
-  set(
-    actions,
-    button("import", "导入", "upload"),
-    button("markdown", "旧版笔记"),
-    button("new", "新建手账", "plus", "primary")
-  );
+  set(actions, button("import", "导入", "upload"), button("new", "新建手账", "plus", "primary"));
 }
 const templateCache = new Map();
 function miniature(slot, doc) {
@@ -846,9 +841,8 @@ function more() {
   if (!isTemplate()) link("template", "另存为模板", "layout");
   else link("use", "从模板新建手账", "plus");
   link("backup", isTemplate() ? "导出模板 .qyt" : "备份手账 .qyj", "download");
-  if (!isTemplate()) link("md-export", "导出 Markdown 文字", "text");
-  link("import", "导入手账、模板或 Markdown", "upload");
-  link("markdown", "旧版笔记（Markdown）", "one");
+  if (!isTemplate()) link("md-export", "导出文字", "download");
+  link("import", "导入手账、模板或文字", "upload");
   if (isTemplate()) link("gallery", "返回模板馆", "back");
 }
 async function markdownExport() {
@@ -875,13 +869,13 @@ async function importFile(file) {
     // Import a separate plain-text copy without rewriting the source file.
     const data = await file.text(),
       parts = data.split(/<!--\s*pagebreak\s*-->/i);
-    const doc = book(file.name.slice(0, -3) || "笔记", []);
+    const doc = book(file.name.slice(0, -3).trim().slice(0, 120) || "导入的手账", []);
     for (const value of parts) {
-      const p = page([item("text", 12, 12, 124, 186, { size: 5, gap: 9, ruling: "lines", value })]);
+      const p = page([item("text", 12, 12, 124, 186, { role: "journal", size: 5, gap: 9, ruling: "lines", value })]);
       doc.pages.push(...flowPages(doc, p, 0, 2000 - doc.pages.length));
     }
     await create(doc, "fill");
-    note("已按原文导入副本。原文件仍可用 Markdown 编辑器打开。");
+    note("已将文字分页放入新手账，原文件保留。");
   } else {
     const doc = await unpack(await file.text());
     activate(doc, doc.kind === "template" ? "design" : "fill");
@@ -1013,10 +1007,6 @@ const commands = {
   import: () => $("#import-file").click(),
   "md-export": () =>
     ask("导出文字", "保留文字、日期和任务。照片、笔迹及自由版式请使用整本备份。", markdownExport, "导出"),
-  markdown: async () => {
-    await ready();
-    location.assign("./markdown.html");
-  },
 };
 const execute = safe((cmd) => commands[cmd]());
 document.addEventListener("click", (e) => {
@@ -1112,7 +1102,6 @@ if (!demo) {
   window.addEventListener("pagehide", () => navigator.sendBeacon("/api/client-gone", "{}"));
 }
 async function init() {
-  if (new URLSearchParams(location.search).has("open")) return;
   try {
     await write();
   } catch (err) {

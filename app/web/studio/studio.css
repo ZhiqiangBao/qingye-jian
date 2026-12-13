@@ -40,9 +40,6 @@ body:has(.qj-titlebar) {
 body:has(#app) .qj-titlebar {
   opacity: 1;
 }
-body:has(#app) .qj-drag-hint {
-  display: none;
-}
 #app {
   height: 100%;
   display: flex;

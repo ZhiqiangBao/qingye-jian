@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from assets import CONTENT, ROOT, SAMPLE, WEB, copy_content
+from assets import ROOT, WEB, copy_content
 
 PACK = ROOT / "packaging"
 BUILD = ROOT / "build" / "desktop"
@@ -66,11 +66,6 @@ def main() -> None:
     except Exception:
         run([py, "-m", "pip", "install", "pyinstaller"])
 
-    datas = ["--add-data", f"{WEB};web", "--add-data", f"{SAMPLE};document"]
-    for name, source in CONTENT.items():
-        if name != "licenses":
-            datas += ["--add-data", f"{source};{name}"]
-
     run(
         [
             py,
@@ -88,7 +83,7 @@ def main() -> None:
             EXE_NAME,
             "--icon",
             str(ICON),
-            *datas,
+            "--add-data", f"{WEB};web",
             "--hidden-import", "webview.platforms.edgechromium",
             "--hidden-import", "pythonnet",
             "--hidden-import", "clr_loader",
@@ -119,16 +114,11 @@ def main() -> None:
         "双击「青叶笺.exe」即可启动（无黑色终端窗口）。\n"
         "打开就能在纸上写。下次自动回到上次写的内页。点击「模板馆」挑选版式。\n"
         "手账自动保存在 %LOCALAPPDATA%\\QingyeJian 中，可从更多操作导出备份。\n"
-        "Markdown 笔记保留在原工作区。关闭窗口前请确认已保存。\n\n"
-        "导出 PDF：\n"
-        "- 推荐「矢量」：需本机已安装 Microsoft Edge 或 Google Chrome。\n"
-        "- 打印手账请选择实际大小 100%。请先试打一页检查装订边及打印机留白。\n\n"
-        "文件夹说明：\n"
-        "- document/   默认笔记内容\n"
-        "- templates/  计划模板\n"
-        "- skins/      手账皮肤\n"
-        "- help/       编辑技巧（界面内「帮助」也可打开）\n"
-        "- licenses/   字体与第三方开源许可说明\n",
+        "关闭窗口前请确认顶部显示「已保存」。\n\n"
+        "「加一页」沿用当前内页的版式。「从模板加页」为本册加入一组不同的内页。\n"
+        "在「打印预览」中选择空白内页或自己的内容。PDF 导出需要本机 Edge 或 Chrome。\n"
+        "打印请选择实际大小 100%，先试打一页检查装订边及打印机留白。\n\n"
+        "使用指南在 help/手账指南.md，运行依赖说明在 licenses/ 下。\n",
         encoding="utf-8",
     )
 
