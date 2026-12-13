@@ -20,6 +20,8 @@ import threading
 import time
 import uuid
 import webbrowser
+import sqlite3
+import journal_store
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -61,9 +63,10 @@ STARTUP_GRACE_SEC = 15.0
 _last_client_seen = time.monotonic()
 _shutdown_deadline: float | None = None
 _client_lock = threading.Lock()
-SEED_DIRS = ("templates", "skins", "help", "document")
+SEED_DIRS = ("templates", "skins", "help", "document", "studio")
 SEED_FILES = (
     "index.html",
+    "markdown.html",
     "app.js",
     "styles.css",
     "marked.min.js",
@@ -639,6 +642,37 @@ def prepare_vector_print_html(html: str) -> str:
     return inject + text
 
 
+def wait_for_pdf(path: Path, timeout: float) -> bytes | None:
+    """Edge on Windows may return from its launcher before the renderer writes."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with path.open("rb") as output:
+                if output.read(5) == b"%PDF-":
+                    output.seek(-64, os.SEEK_END)
+                    if b"%%EOF" in output.read():
+                        output.seek(0)
+                        return output.read()
+        except OSError:
+            pass  # Renderer still starting, writing or holding the file.
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(.1)
+
+
+def cleanup_print_job(root: Path) -> None:
+    """Release this job's ephemeral profile after the Windows renderer unlocks it."""
+    deadline = time.monotonic() + 3
+    while root.exists():
+        try:
+            shutil.rmtree(root)
+        except OSError as exc:
+            if time.monotonic() >= deadline:
+                log_line(f"Could not remove print profile {root.name}: {exc}")
+                return
+            time.sleep(.1)
+
+
 def render_html_to_pdf(html: str) -> bytes:
     """Render export HTML to PDF via headless Chromium (respects CSS @page size).
 
@@ -655,8 +689,9 @@ def render_html_to_pdf(html: str) -> bytes:
 
     token = uuid.uuid4().hex
     html_name = f"__export_{token}.html"
-    html_path = APP_ROOT / html_name
     tmp_root = Path(tempfile.mkdtemp(prefix="qingye_pdf_"))
+    portable = "data-qy-print" in html[:160]
+    html_path = (tmp_root if portable else APP_ROOT) / html_name
     pdf_path = tmp_root / f"qingye_export_{token}.pdf"
     profile_dir = tmp_root / "edge_profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -664,15 +699,12 @@ def render_html_to_pdf(html: str) -> bytes:
 
     try:
         html_path.write_text(prepare_vector_print_html(html), encoding="utf-8")
-        # 确保本地服务能读到刚写入的文件；并给 WebView2/Edge 一点错峰时间
-        time.sleep(0.15)
-
         file_url = html_path.resolve().as_uri()
-        sources = (http_url, file_url)
+        sources = (file_url,) if portable else (http_url, file_url)
         headless_flags = ("--headless=new", "--headless")
         last_err = ""
 
-        for attempt in range(3):
+        for attempt in range(1 if portable else 2):
             if attempt:
                 time.sleep(0.4 * attempt)
                 try:
@@ -715,8 +747,8 @@ def render_html_to_pdf(html: str) -> bytes:
                         last_err = f"超时: {exc}"
                         continue
 
-                    if pdf_path.is_file() and pdf_path.stat().st_size > 64:
-                        data = pdf_path.read_bytes()
+                    data = wait_for_pdf(pdf_path, 15 if proc.returncode == 0 else 0)
+                    if data:
                         try:
                             log_line(
                                 f"render_html_to_pdf ok: {len(data)} bytes "
@@ -739,10 +771,7 @@ def render_html_to_pdf(html: str) -> bytes:
             html_path.unlink(missing_ok=True)
         except Exception:
             pass
-        try:
-            shutil.rmtree(tmp_root, ignore_errors=True)
-        except Exception:
-            pass
+        cleanup_print_job(tmp_root)
 
 
 def touch_client() -> None:
@@ -1029,12 +1058,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "invalid path"})
             return
         static_path = (APP_ROOT / rel).resolve()
-        if static_path.parent != APP_ROOT and static_path != APP_ROOT:
+        studio_asset = (static_path.parent == APP_ROOT / "studio"
+                        and static_path.suffix.lower() in {".js", ".css", ".svg", ".webp"})
+        if static_path.parent != APP_ROOT and static_path != APP_ROOT and not studio_asset:
             self._send_json(403, {"error": "nested app static is limited"})
             return
         if static_path.is_dir():
             static_path = APP_ROOT / "index.html"
-        if not static_path.is_file() or static_path.resolve().parent != APP_ROOT:
+        if not static_path.is_file() or (static_path.parent != APP_ROOT and not studio_asset):
             self._send_json(404, {"error": "not found"})
             return
         ctype = {
@@ -1053,6 +1084,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path.startswith("/api/journal/"):
+            touch_client()
+            if (self.headers.get_content_type() != "application/json"
+                    or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+                self._send_json(403, {"error": "请从本机青叶笺打开手账"})
+                return
+            try:
+                if not 0 <= int(self.headers.get("Content-Length", "0")) <= 32_000_000:
+                    raise ValueError("单次保存超过 32 MB，请分批操作")
+                action = parsed.path.removeprefix("/api/journal/")
+                data = journal_store.request(action, json.loads(self._read_body()), workspace_root())
+            except journal_store.Conflict as exc:
+                self._send_json(409, {"error": str(exc)})
+            except (ValueError, TypeError, KeyError, RecursionError) as exc:
+                self._send_json(400, {"error": str(exc)})
+            except (sqlite3.Error, OSError) as exc:
+                self._send_json(500, {"error": f"手账库读写失败，检查空间和权限后重试。{exc}"})
+            else:
+                self._send_json(200, data)
+            return
         # Tab-close beacon may send empty/non-JSON body.
         if parsed.path in {"/api/heartbeat", "/api/client-gone"}:
             self._read_body()

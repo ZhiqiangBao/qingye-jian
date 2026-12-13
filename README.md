@@ -2,10 +2,9 @@
 
 # 青叶笺
 
-### 把计划，写成一页会呼吸的纸笺
+### 为自己做一本手账
 
-手账风格的 Markdown 编辑器  
-**学习计划 · 日记 · 清单 · 复盘**
+自由排版 · 模板复用 · 横竖混排 · 纸质内页
 
 <br/>
 
@@ -15,103 +14,46 @@
 
 <br/>
 
-`横线纸`　`皮肤`　`贴纸`　`笔迹字体`　`翻页`　`导出打印`
+`山水游记`　`一日时盘`　`草木观察`　`岁时月历`
 
 </div>
 
----
+## 使用青叶笺
 
-<blockquote>
-<p align="center">
-不是冷冰冰的文档页，<br/>
-而是摊开在书桌上的一页纸——<br/>
-有横线、有边线，还能贴一张今日备注。
-</p>
-</blockquote>
+- **写手账**　模板馆提供填写好的样张和空白预览。选择「使用模板」，在纸面输入、插入照片、勾选任务、记录时段或打卡。
+- **做模板**　选择「设计新模板」或从内置模板的「改版式」开始。可自由放置图层、标记固定内容，给每个文本框单独设定书写方向。普通手账也可以转为模板。
+- **打印内页**　按毫米定义纸张、元素和格线。支持空白、日期、示例与个人内容，纵向 A5 可在横向 A4 双拼。先按实际大小打印一份并核对校准线。
+- **继续使用 Markdown**　书架和模板馆可进入原编辑器。工作区、皮肤、逐页贴纸、任务和原导出功能保留。打开方式传入的 `.md` 仍进入旧编辑器。
 
-<p align="center">
-适合：学生党写学习计划 · 考研排日程 · 喜欢手账却想用 Markdown 的人
-</p>
+详见 [手账指南](help/手账指南.md) 和 [架构与验证](studio/ARCHITECTURE.md)。
 
----
+## 运行与备份
 
-## 为什么是青叶笺
-
-| | 普通编辑器 | **青叶笺** |
-| :--- | :--- | :--- |
-| 看起来 | 白底黑字 | 手账纸面、皮肤、笔迹 |
-| 记任务 | 纯列表 | 可勾选，进度一眼可见 |
-| 排版 | 滚动到底 | 成品页翻页，大标题可顶到页首 |
-| 心情 | 办公感 | 书桌感、纸笺感 |
-
----
-
-## 亮点速览
-
-**纸面与氛围**  
-多套手账皮肤（预览比例、横线、配色），笔迹字体可换；预览就是成品页。  
-皮肤 JSON 可设 `orientation: "landscape"` 横页，或 `aspect: "16 / 9"` 自定义长宽比（详见 [`skins/README.txt`](./skins/README.txt)）。
-
-**贴纸小宇宙**  
-便签、圆形、胶带……写上字、拖到想贴的地方；按页保存，撕掉也方便。
-
-**认真写计划**  
-任务勾选、完成进度、计划模板；写完可以按成品页尺寸导出 PDF。
-
-**两种打开方式**  
-浏览器里先玩 Demo；需要完整读写本地文件、导出 PDF 时，再下载桌面版。
-
----
-
-## 立即开始
-
-### 1. 在线 Demo（零安装）
-
-打开就能换皮肤、贴贴纸、翻页，试手感：
-
-**[https://zhiqiangbao.github.io/qingye-jian/](https://zhiqiangbao.github.io/qingye-jian/)**
-
-> Demo 内容保存在你的浏览器里，也可下载为 `.md`。  
-> **在线 Demo 不提供 PDF 导出**（没有本地服务与无头浏览器）。需要 PDF 请用桌面版；Demo 里仍可打开导出页下载 HTML。
-
-### 2. 桌面版（完整体验）
-
-1. 前往 **[Releases](https://github.com/ZhiqiangBao/qingye-jian/releases)** 下载压缩包  
-2. 解压后双击 **青叶笺**  
-3. 用完点界面顶部「退出」，或直接关闭标签页（后台会在几秒内自动退出）
-
-**导出 PDF（桌面版）**
-
-- **矢量（推荐）**：调用本机 Edge/Chrome 无头打印，文字清晰、文件较小，页面尺寸=当前成品页画布（不强制塞进 A4）。需已安装 Edge 或 Chrome。  
-- **高清 / 标准位图**：不依赖浏览器，清晰度与体积折中备选。
-
-### 3. 从源码运行（git clone）
-
-适合开发或不想用打包版的情况。只需本机有 **Python 3.10+**（仅用标准库，无需 `pip install`）。
+本地浏览器模式只需要 Python 3.10 或更高版本，启动后打开 [本机青叶笺](http://127.0.0.1:8765/)。
 
 ```bash
-git clone https://github.com/ZhiqiangBao/qingye-jian.git
-cd qingye-jian
-python server.py
+python server.py --open
 ```
 
-- 默认会打开浏览器访问 `http://127.0.0.1:8765/`
-- 若不希望自动打开浏览器：`python server.py --no-open`，再手动访问上述地址
-- 笔记默认在仓库内 `document/`；也可用界面「工作区」改到别的文件夹
-- 用完请点界面顶部「退出」，或关闭标签页（后台约数秒内自动退出）
-- 矢量 PDF 同样需要本机已安装 Edge 或 Chrome
+保留 `python server.py --no-open` 用于手动打开网页。关闭浏览器标签页后服务会自动退出。原 Markdown 编辑器也可通过「退出」立即结束服务。
 
-打包桌面版（可选）：
+Windows 桌面窗口使用 pywebview 和 WebView2。构建可执行文件还需 Pillow 和 PyInstaller。
 
 ```bash
+python -m pip install pywebview pillow pyinstaller
+python desktop.py
 python packaging/build_release.py
 ```
 
-产物在 `release/qingye-jian/`。
+构建产物为 `release/qingye-jian/青叶笺.exe` 及同目录资源。已有发布目录会保留，新构建使用编号目录。桌面 PDF 使用本机 Edge 或 Chrome。
+
+Windows 手账默认自动保存在 `%LOCALAPPDATA%\QingyeJian`，在其他系统默认使用 `~/.local/share/QingyeJian`。可用环境变量 `QINGYE_DATA_DIR` 指定独立手账库。Markdown 工作区默认在 `document/`，可在原编辑器切换。通过手账「更多操作」导出 `.qyj` 完整备份，模板可导出 `.qyt`。导入始终生成副本。
+
+静态演示通过 `python packaging/sync_pages_demo.py` 生成到 `build/pages`。GitHub Actions 使用这个目录发布。静态版使用浏览器 IndexedDB 和系统打印，清除站点数据前先导出备份。
 
 ---
 
-## 一个很有用的小技巧
+## Markdown 编辑技巧
 
 想让某个大标题从**新一页最上方**开始？在标题正上方写一行：
 
@@ -124,7 +66,7 @@ python packaging/build_release.py
 
 ---
 
-## 适用场景
+## Markdown 笔记适用场景
 
 - 一日学习计划 / 考研冲刺日  
 - 周末轻量安排、复盘清单  
@@ -136,7 +78,7 @@ python packaging/build_release.py
 
 - 关闭编辑器标签页后，本地后台约数秒内自动退出（也可点「退出」立即关闭）
 
-## 版本更新 · v0.2.0
+## 版本更新 · v0.2.0（Markdown 编辑器）
 
 ### 导出与版式
 
