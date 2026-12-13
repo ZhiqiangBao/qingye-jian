@@ -1,6 +1,10 @@
 import base64
 import hashlib
 import os
+import sqlite3
+from contextlib import closing
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,7 +12,7 @@ import threading
 from unittest.mock import patch
 
 from app.journal_store import request, Conflict
-from app.server import cleanup_print_job, wait_for_pdf
+from app.server import Handler, cleanup_print_job, wait_for_pdf
 
 
 class Storage(unittest.TestCase):
@@ -83,11 +87,41 @@ class Storage(unittest.TestCase):
             self.save(1,[])
         self.assertEqual(old,self.read())
 
-    def test_stickers_separate_workspaces(self):
-        payload = {"path":"笔记.md","items":[{"label":"树"}]}
-        request("stickers-put",payload,self.root)
-        self.assertEqual(request("stickers",payload,self.root)["items"],payload["items"])
-        self.assertIsNone(request("stickers",payload,self.root/"elsewhere")["items"])
+    def test_existing_library_keeps_its_previous_records(self):
+        self.save(0, self.pages)
+        with closing(sqlite3.connect(self.root / "library.sqlite3")) as db, db:
+            db.execute("CREATE TABLE stickers(path TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("INSERT INTO stickers VALUES ('record', '保留')")
+        self.assertEqual(self.read()["pages"], self.pages)
+        self.save(1, [])
+        with closing(sqlite3.connect(self.root / "library.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT body FROM stickers").fetchone()[0], "保留")
+        with self.assertRaises(ValueError):
+            request("stickers", {})
+
+    def test_journal_is_the_only_editor(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd, patch.object(Handler, "log_message"):
+            thread = threading.Thread(target=httpd.serve_forever, args=(0.05,))
+            thread.start()
+            try:
+                with closing(HTTPConnection(*httpd.server_address, timeout=3)) as client:
+                    client.request("GET", "/?open=earlier.md")
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    html = response.read().decode()
+                    self.assertIn("studio/main.js", html)
+                    self.assertNotIn("markdown.html", html)
+                    for path in ("/markdown.html", "/markdown/app.js", "/vendor/marked.min.js",
+                                 "/api/workspace", "/api/file", "/api/templates", "/api/skins"):
+                        client.request("GET", path)
+                        with client.getresponse() as response:
+                            self.assertEqual(response.status, 404, path)
+                    client.request("POST", "/api/templates/import", b"{}")
+                    with client.getresponse() as response:
+                        self.assertEqual(response.status, 404)
+            finally:
+                httpd.shutdown()
+                thread.join()
 
     def test_assets(self):
         data = b"asset"

@@ -5,9 +5,7 @@
 !/README.md
 
 # Private notes, backups and the local Windows shortcut
-/document/*
-!/document/.gitkeep
-!/document/示例学习计划.md
+/document/
 *.qyj
 *.qyt
 /青叶笺.lnk
