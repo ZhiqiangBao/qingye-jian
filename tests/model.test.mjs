@@ -1,12 +1,53 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { book, item, page, duplicate, displayed, monthGrid, validate } from "../studio/model.js";
-import { pack, Writer } from "../studio/library.js";
-import { presets } from "../studio/templates.js";
-import { pagesFromTemplate, localDate } from "../studio/model.js";
-import { Session } from "../studio/session.js";
-import { fitText } from "../studio/flow.js";
-import { sheets } from "../studio/output.js";
+import { book, item, page, duplicate, displayed, monthGrid, validate } from "../app/web/studio/model.js";
+import { pack, Writer } from "../app/web/studio/library.js";
+import { presets } from "../app/web/studio/templates.js";
+import { firstJournal, lastBook, writingPosition, newPage, pagesFromTemplate, localDate } from "../app/web/studio/model.js";
+import { Session } from "../app/web/studio/session.js";
+import { fitText } from "../app/web/studio/flow.js";
+import { sheets } from "../app/web/studio/output.js";
+
+test("first paper can be written without creating an empty book on launch", async () => {
+  const doc = firstJournal("2026-12-13");
+  validate(doc);
+  const first = doc.pages[0];
+  assert.equal(first.items.find((n) => n.type === "date").value, "2026-12-13");
+  const field = first.items.find((n) => n.type === "text" && !n.fixed);
+  assert(field && !field.value);
+  const session = new Session(doc, () => {});
+  const batches = [];
+  session.writer.send = async (_, batch) => {
+    batches.push(batch);
+    return { rev: batch.rev + 1 };
+  };
+  await session.writer.flush();
+  assert.equal(batches.length, 0);
+  doc.title = "随手记";
+  session.writer.change();
+  await session.writer.flush();
+  assert.deepEqual(batches[0].pages, [first]);
+  doc.pages.push(newPage(first, true, "2026-12-14"));
+  session.index = 1;
+  session.changed("order");
+  await session.writer.flush();
+  const second = doc.pages[1];
+  assert.equal(second.items.find((n) => n.type === "date").value, "2026-12-14");
+  assert.equal(batches[1].meta.resumePage, second.id);
+  assert.equal(writingPosition(doc), 1);
+  assert.equal(writingPosition(duplicate(doc, "模板", "template")), 0);
+  doc.pages.pop();
+  assert.equal(writingPosition(doc), 0);
+});
+
+test("launch skips archived books and templates and accepts older books", () => {
+  const template = book("样张", [page()], "template");
+  const past = { ...book("旧的"), archived: true };
+  const current = book("正在写");
+  assert.equal(lastBook([past, template]), undefined);
+  assert.equal(lastBook([template, past, current, book("另一本")]), current);
+  assert.equal(writingPosition(current), 0);
+});
 
 test("public templates omit personal data, photos and strokes", async () => {
   const doc = book("春游", [
@@ -40,13 +81,14 @@ test("edits during a save survive and only touch dirty sheets", async () => {
     "岁月",
     Array.from({ length: 150 }, () => page())
   );
+  doc.rev = 1; // Already saved. Subsequent batches contain only edited pages.
   const batches = [];
   const writer = new Writer(
     doc,
     () => {},
     async (_, payload) => {
       batches.push(payload);
-      if (!payload.rev) {
+      if (payload.rev === 1) {
         doc.pages[7].items.push(item("text", 10, 10, 50, 50));
         writer.change([doc.pages[7].id]);
       }
@@ -59,7 +101,7 @@ test("edits during a save survive and only touch dirty sheets", async () => {
     batches.map((b) => b.pages.map((p) => p.items.length)),
     [[0], [1]]
   );
-  assert.equal(doc.rev, 2);
+  assert.equal(doc.rev, 3);
   assert.equal(writer.busy, false);
 });
 

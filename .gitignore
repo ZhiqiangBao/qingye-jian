@@ -4,8 +4,13 @@
 # Keep the project readme
 !/README.md
 
-# Markdown inside subfolders IS tracked
-# e.g. document/*.md (demo content), templates/*.md, skins stay as json
+# Private notes, backups and the local Windows shortcut
+/document/*
+!/document/.gitkeep
+!/document/示例学习计划.md
+*.qyj
+*.qyt
+/青叶笺.lnk
 
 # Python
 __pycache__/
@@ -33,7 +38,4 @@ release/
 *.spec
 qingye-jian.log
 qingye-journal.log
-packaging/qingye-jian.ico
-packaging/qingye-jian.png
-packaging/qingye-journal.ico
-packaging/qingye-journal.png
+__export_*.html

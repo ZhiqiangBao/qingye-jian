@@ -190,6 +190,35 @@
   let demoFiles = {};
   let demoTemplateCache = null;
 
+  /** Desktop mode (pywebview / Edge WebView2)：浏览器 API 不可用，改走 Python 桥 */
+  let IS_PYWEBVIEW = false;
+  function _checkPywebview() {
+    try {
+      IS_PYWEBVIEW = typeof window.pywebview !== "undefined" && !!window.pywebview && !!window.pywebview.api;
+    } catch (_) {
+      IS_PYWEBVIEW = false;
+    }
+    return IS_PYWEBVIEW;
+  }
+  _checkPywebview();
+  window.addEventListener("pywebviewready", _checkPywebview);
+  setTimeout(_checkPywebview, 300);
+  setTimeout(_checkPywebview, 1500);
+
+  /** Blob → base64（不含 data: 前缀） */
+  function blobToB64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const r = reader.result || "";
+        const i = r.indexOf(",");
+        resolve(i >= 0 ? r.substring(i + 1) : r);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+
   function assetUrl(path) {
     const base = document.documentElement.dataset.assetBase || "./";
     const clean = String(path || "").replace(/^\.\//, "");
@@ -352,9 +381,9 @@
         if (typeof item === "object" && item !== null && "task" in item) {
           const checked = !!item.checked;
           const text = marked.parseInline(item.text || "");
-          return `<li class="task-item${checked ? " done" : ""}"><input type="checkbox" ${
-            checked ? "checked" : ""
-          } /><span class="task-text">${text}</span></li>\n`;
+          return `<li class="task-item${checked ? " done" : ""}"><span class="task-box" aria-hidden="true">${
+            checked ? "✓" : ""
+          }</span><span class="task-text">${text}</span></li>\n`;
         }
         return originalListitem(item);
       };
@@ -381,9 +410,9 @@
       if (task) {
         const checked = task[1].toLowerCase() === "x";
         out.push(
-          `<li class="task-item${checked ? " done" : ""}"><input type="checkbox" ${
-            checked ? "checked" : ""
-          } /><span class="task-text">${escapeHtml(task[2])}</span></li>`
+          `<li class="task-item${checked ? " done" : ""}"><span class="task-box" aria-hidden="true">${
+            checked ? "✓" : ""
+          }</span><span class="task-text">${escapeHtml(task[2])}</span></li>`
         );
         continue;
       }
@@ -478,11 +507,8 @@
   }
 
   function stampTaskIndexes(root) {
+    // 成品页任务不再可点选；进度以草稿纸 Markdown 的 [ ] / [x] 为准
     if (!root) return;
-    let i = 0;
-    root.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-      cb.dataset.taskIndex = String(i++);
-    });
   }
 
   function highlightCurrentHeading(md) {
@@ -514,6 +540,7 @@
     const dir = next > currentPage ? "next" : next < currentPage ? "prev" : "";
     currentPage = next;
     preview.innerHTML = pageHtmls[currentPage] || "";
+    stampTaskIndexes(preview);
     updatePageNav();
     highlightCurrentHeading(editor.value);
     renderUserStickers();
@@ -535,28 +562,132 @@
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
   }
 
-  function clampStickersToPageCount() {
-    const max = Math.max(0, pageHtmls.length - 1);
-    let changed = false;
-    for (const s of userStickers) {
-      const p = normalizeStickerPage(s);
-      if (s.page !== p) {
-        s.page = p;
-        changed = true;
-      }
-      if (s.page > max) {
-        s.page = max;
-        changed = true;
+  /** 横宽/铺满分页高度锁定，避免读到中途因布局微抖回跳 */
+  let frozenFluidMaxH = 0;
+  let frozenFluidWidth = 0;
+  let paginateQuietUntil = 0;
+  let paginateInFlight = false;
+
+  /**
+   * 成品页可排版区域：优先用 page-stage 实测尺寸，并回退到皮肤 paper
+   * （size / orientation / aspect → --page-aspect、--paper-pane-max、--page-max-h）。
+   * marked 只负责把 md 变成 HTML；是否「超出一页」由这里的度量驱动分页。
+   */
+  function getPaperPageMetrics() {
+    const body = document.body;
+    const fixed = body.dataset.paperFixed === "1";
+    const csPreview = preview ? getComputedStyle(preview) : null;
+    const csBody = getComputedStyle(body);
+
+    let stageW = 0;
+    let stageH = 0;
+    if (pageStage) {
+      const r = pageStage.getBoundingClientRect();
+      stageW = r.width;
+      stageH = r.height;
+    }
+
+    // 铺满 / 横宽：用预览栏可用高度，避免随「当前页内容高低」抖动 → 反复分页回跳
+    if (!fixed) {
+      const pane = preview?.closest(".preview-pane");
+      if (pane) {
+        const labelH = pane.querySelector(".pane-label")?.offsetHeight || 0;
+        const navH = pane.querySelector(".page-nav")?.offsetHeight || 0;
+        const available = pane.clientHeight - labelH - navH - 10;
+        if (available > 80) stageH = available;
+        if (preview?.clientWidth > 40) stageW = preview.clientWidth;
       }
     }
-    if (changed) saveUserStickers();
+
+    if ((stageH < 48 || stageW < 48) && fixed) {
+      const aspect = (
+        body.style.getPropertyValue("--page-aspect") ||
+        csBody.getPropertyValue("--page-aspect") ||
+        "148 / 210"
+      ).trim();
+      const paneMax = (
+        body.style.getPropertyValue("--paper-pane-max") ||
+        csBody.getPropertyValue("--paper-pane-max") ||
+        "30rem"
+      ).trim();
+      const maxHraw = (
+        body.style.getPropertyValue("--page-max-h") ||
+        csBody.getPropertyValue("--page-max-h") ||
+        "min(78vh, 900px)"
+      ).trim();
+
+      const parentW =
+        pageStage?.parentElement?.clientWidth ||
+        document.getElementById("workspace")?.clientWidth ||
+        Math.min(window.innerWidth * 0.45, 640);
+      let paneMaxPx = 480;
+      if (paneMax.endsWith("rem")) paneMaxPx = (parseFloat(paneMax) || 30) * 16;
+      else if (paneMax.endsWith("px")) paneMaxPx = parseFloat(paneMax) || 480;
+      stageW = Math.max(200, Math.min(paneMaxPx, parentW * 0.98));
+
+      let aw = 148;
+      let ah = 210;
+      const am = aspect.match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+      if (am) {
+        aw = Number(am[1]);
+        ah = Number(am[2]);
+      } else {
+        const n = Number(aspect);
+        if (Number.isFinite(n) && n > 0) {
+          aw = n;
+          ah = 1;
+        }
+      }
+      stageH = stageW * (ah / Math.max(aw, 0.01));
+
+      let cap = window.innerHeight * 0.78;
+      const capM = maxHraw.match(/min\(\s*([\d.]+)vh\s*,\s*([\d.]+)px\s*\)/i);
+      if (capM) {
+        cap = Math.min(window.innerHeight * (Number(capM[1]) / 100), Number(capM[2]));
+      }
+      stageH = Math.min(stageH, cap);
+    }
+
+    if (stageH < 48) {
+      stageH = fixed ? 560 : Math.max(320, window.innerHeight * 0.55);
+    }
+    if (stageW < 48) {
+      stageW = preview?.clientWidth || 360;
+    }
+
+    // measure 与 #preview 使用相同 padding；上限取纸面总高（含内边距）
+    let maxH = Math.max(80, Math.round(stageH));
+    const width = Math.max(200, Math.round(preview?.clientWidth || stageW));
+
+    // 非固定纸面：宽度几乎不变时锁定 maxH，防止 ResizeObserver 抖一下就把读者弹回前面
+    if (
+      !fixed &&
+      frozenFluidMaxH > 80 &&
+      frozenFluidWidth > 0 &&
+      Math.abs(width - frozenFluidWidth) < 10
+    ) {
+      maxH = frozenFluidMaxH;
+    }
+
+    return {
+      width,
+      maxH,
+      padStr: csPreview?.padding || "0.7rem 1.25rem 1.2rem 2.6rem",
+      fontFamily: csPreview?.fontFamily || "",
+      fontSize: csPreview?.fontSize || "",
+      lineHeight: csPreview?.lineHeight || "",
+      paperSize: body.dataset.paperSize || "a4",
+      paperFixed: fixed,
+      aspect: (
+        body.style.getPropertyValue("--page-aspect") ||
+        csBody.getPropertyValue("--page-aspect") ||
+        ""
+      ).trim(),
+    };
   }
 
   function getPageContentHeight() {
-    const h = preview?.clientHeight || pageStage?.clientHeight || 0;
-    if (h > 40) return h;
-    const fixed = document.body.dataset.paperFixed === "1";
-    return fixed ? 560 : Math.max(320, window.innerHeight * 0.55);
+    return getPaperPageMetrics().maxH;
   }
 
   /** Turn md comments into real DOM markers (HTML comments are often dropped). */
@@ -601,16 +732,16 @@
       showPage(0);
       return;
     }
-    const width = Math.max(200, preview.clientWidth || pageStage.clientWidth || 360);
-    const maxH = getPageContentHeight();
+    const metrics = getPaperPageMetrics();
+    const { width, maxH, padStr, fontFamily, fontSize, lineHeight } = metrics;
     const measure = document.createElement("div");
     measure.className = "preview markdown-body page-measure";
     measure.style.width = `${width}px`;
-    measure.style.padding = getComputedStyle(preview).padding;
+    measure.style.padding = padStr;
     measure.style.boxSizing = "border-box";
-    measure.style.fontFamily = getComputedStyle(preview).fontFamily;
-    measure.style.fontSize = getComputedStyle(preview).fontSize;
-    measure.style.lineHeight = getComputedStyle(preview).lineHeight;
+    if (fontFamily) measure.style.fontFamily = fontFamily;
+    if (fontSize) measure.style.fontSize = fontSize;
+    if (lineHeight) measure.style.lineHeight = lineHeight;
     document.body.appendChild(measure);
 
     const source = document.createElement("div");
@@ -643,6 +774,12 @@
     const fitsNodes = (nodes) => measureHeight(nodes) <= maxH + 1;
 
     const isTable = (n) => n && n.nodeType === Node.ELEMENT_NODE && n.tagName === "TABLE";
+    const isList = (n) =>
+      n && n.nodeType === Node.ELEMENT_NODE && (n.tagName === "UL" || n.tagName === "OL");
+    const canSplitText = (n) =>
+      n &&
+      n.nodeType === Node.ELEMENT_NODE &&
+      ["P", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "LI", "DIV"].includes(n.tagName);
 
     const sealPage = () => {
       if (!pageNodes.length) return;
@@ -657,7 +794,6 @@
       let rows = tbody
         ? [...tbody.querySelectorAll(":scope > tr")].map((r) => r.cloneNode(true))
         : [...table.querySelectorAll(":scope > tr")].map((r) => r.cloneNode(true));
-      // Some renderers put header row as first tr without thead
       if (!header && rows.length && rows[0].querySelector("th")) {
         header = document.createElement("thead");
         header.appendChild(rows.shift());
@@ -675,24 +811,16 @@
       return t;
     };
 
-    /** Split a tall table across pages; continue header on each chunk. */
     const appendTable = (table) => {
       const parts = extractTableParts(table);
       if (!parts.rows.length) {
-        pageNodes.push(table);
-        if (!fitsNodes(pageNodes)) {
-          pageNodes.pop();
-          if (pageNodes.length) pages.push(pageNodes);
-          pages.push([table]);
-          pageNodes = [];
-        }
+        forceOrPush(table);
         return;
       }
 
       let i = 0;
       while (i < parts.rows.length) {
         let took = 0;
-        // Greedily pack as many rows as fit on the current page
         while (i + took < parts.rows.length) {
           const trial = buildTable(parts, parts.rows.slice(i, i + took + 1));
           if (!fitsNodes([...pageNodes, trial])) break;
@@ -702,61 +830,163 @@
         if (took > 0) {
           pageNodes.push(buildTable(parts, parts.rows.slice(i, i + took)));
           i += took;
-          // Page is full (or table finished): if more rows remain, seal this page
-          if (i < parts.rows.length) {
-            pages.push(pageNodes);
-            pageNodes = [];
-          }
+          if (i < parts.rows.length) sealPage();
           continue;
         }
 
-        // Nothing fit: current page already has content → new page and retry
         if (pageNodes.length) {
-          pages.push(pageNodes);
-          pageNodes = [];
+          sealPage();
           continue;
         }
 
-        // Empty page but a single row still overflows → force one row (avoid infinite loop)
         pageNodes.push(buildTable(parts, [parts.rows[i]]));
-        pages.push(pageNodes);
-        pageNodes = [];
+        sealPage();
         i += 1;
       }
     };
 
-    for (const block of blocks) {
-      const node = block.cloneNode(true);
+    const appendList = (list) => {
+      const items = [...list.children].filter((c) => c.tagName === "LI");
+      if (!items.length) {
+        forceOrPush(list);
+        return;
+      }
+      let i = 0;
+      while (i < items.length) {
+        let took = 0;
+        while (i + took < items.length) {
+          const trial = list.cloneNode(false);
+          for (const li of items.slice(i, i + took + 1)) trial.appendChild(li.cloneNode(true));
+          if (!fitsNodes([...pageNodes, trial])) break;
+          took += 1;
+        }
+        if (took > 0) {
+          const chunk = list.cloneNode(false);
+          for (const li of items.slice(i, i + took)) chunk.appendChild(li.cloneNode(true));
+          pageNodes.push(chunk);
+          i += took;
+          if (i < items.length) sealPage();
+          continue;
+        }
+        if (pageNodes.length) {
+          sealPage();
+          continue;
+        }
+        // 单条 li 仍超高：按文本再拆
+        const li = items[i];
+        if (canSplitText(li) && !fitsNodes([li])) {
+          appendTextSplit(li);
+        } else {
+          pageNodes.push(li.cloneNode(true));
+          sealPage();
+        }
+        i += 1;
+      }
+    };
 
-      // <!-- pagebreak --> / <!-- page-top --> → force following content onto a new page
-      if (isPageBreakMarker(node)) {
+    /** 超高段落/标题：按纯文本二分拆到多页（尽量不撑破纸面） */
+    const appendTextSplit = (node) => {
+      const full = String(node.textContent || "");
+      if (!full.trim()) {
+        forceOrPush(node);
+        return;
+      }
+
+      const makeChunk = (text) => {
+        const el = node.cloneNode(false);
+        el.textContent = text;
+        return el;
+      };
+
+      let rest = full;
+      while (rest.trim()) {
+        if (fitsNodes([...pageNodes, makeChunk(rest)])) {
+          pageNodes.push(makeChunk(rest));
+          return;
+        }
+        if (pageNodes.length && !fitsNodes([makeChunk(rest)])) {
+          sealPage();
+          continue;
+        }
+
+        let lo = 1;
+        let hi = rest.length;
+        let best = 0;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const trial = makeChunk(rest.slice(0, mid));
+          if (fitsNodes(pageNodes.length ? [...pageNodes, trial] : [trial])) {
+            best = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (best <= 0) {
+          // 单字都塞不下时仍强制一页，避免死循环
+          const n = Math.min(24, rest.length);
+          pageNodes.push(makeChunk(rest.slice(0, n)));
+          sealPage();
+          rest = rest.slice(n);
+          continue;
+        }
+        pageNodes.push(makeChunk(rest.slice(0, best)));
         sealPage();
-        continue;
+        rest = rest.slice(best).replace(/^\s+/, "");
       }
+    };
 
-      if (isTable(node)) {
-        // Try whole table first (keeps short tables intact)
-        pageNodes.push(node);
-        if (fitsNodes(pageNodes)) continue;
-        pageNodes.pop();
-        appendTable(node);
-        continue;
-      }
-
+    const forceOrPush = (node) => {
       pageNodes.push(node);
-      if (fitsNodes(pageNodes)) continue;
+      if (fitsNodes(pageNodes)) return;
       pageNodes.pop();
       if (pageNodes.length) {
-        pages.push(pageNodes);
-        pageNodes = [node];
+        sealPage();
+        pageNodes.push(node);
         if (!fitsNodes(pageNodes)) {
-          pages.push(pageNodes);
-          pageNodes = [];
+          sealPage();
         }
       } else {
         pages.push([node]);
-        pageNodes = [];
       }
+    };
+
+    const appendBlock = (node) => {
+      if (isPageBreakMarker(node)) {
+        sealPage();
+        return;
+      }
+      if (isTable(node)) {
+        pageNodes.push(node);
+        if (fitsNodes(pageNodes)) return;
+        pageNodes.pop();
+        appendTable(node);
+        return;
+      }
+      if (isList(node)) {
+        pageNodes.push(node);
+        if (fitsNodes(pageNodes)) return;
+        pageNodes.pop();
+        appendList(node);
+        return;
+      }
+      pageNodes.push(node);
+      if (fitsNodes(pageNodes)) return;
+      pageNodes.pop();
+      if (pageNodes.length) {
+        sealPage();
+        appendBlock(node);
+        return;
+      }
+      if (canSplitText(node)) {
+        appendTextSplit(node);
+        return;
+      }
+      pages.push([node]);
+    };
+
+    for (const block of blocks) {
+      appendBlock(block.cloneNode(true));
     }
     if (pageNodes.length) pages.push(pageNodes);
 
@@ -771,16 +1001,33 @@
     if (!pageHtmls.length) pageHtmls = [""];
 
     document.body.removeChild(measure);
-    clampStickersToPageCount();
-    const keep = Math.min(currentPage, pageHtmls.length - 1);
+    if (!metrics.paperFixed) {
+      frozenFluidMaxH = maxH;
+      frozenFluidWidth = width;
+    }
+    // Resizing the preview must not permanently reassign the sticker to another page.
+    const keep = Math.min(Math.max(0, currentPage), pageHtmls.length - 1);
     showPage(keep);
   }
 
   function schedulePaginate(html) {
     latestPreviewHtml = html;
     clearTimeout(paginateTimer);
+    paginateQuietUntil = Date.now() + 450;
     paginateTimer = setTimeout(() => {
-      requestAnimationFrame(() => paginateHtml(latestPreviewHtml));
+      // 等皮肤 aspect-ratio / max-height 布局稳定后再量纸面
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (paginateInFlight) return;
+          paginateInFlight = true;
+          try {
+            paginateHtml(latestPreviewHtml);
+          } finally {
+            paginateInFlight = false;
+            paginateQuietUntil = Date.now() + 350;
+          }
+        });
+      });
     }, 60);
   }
 
@@ -1027,13 +1274,15 @@
   function stickerPrintMarkup(s) {
     const shape = escapeHtml(s.shape || "note");
     const text = escapeHtml(s.text || "贴纸");
+    const isCheck = s.kind === "check" || s.text === "✓";
     const x = Number(s.x);
     const y = Number(s.y);
-    const width = Number(s.width) || 128;
+    const width = Number(s.width) || (isCheck ? 28 : 128);
     const rotate = Number(s.rotate) || 0;
     const bg = escapeHtml(s.bg || "#fff8f4");
     const ink = escapeHtml(s.ink || "#4a3d42");
-    return `<div class="user-sticker shape-${shape}" style="left:${Number.isFinite(x) ? x : 70}%;top:${
+    const cls = `user-sticker shape-${shape}${isCheck ? " is-check" : ""}`;
+    return `<div class="${cls}" style="left:${Number.isFinite(x) ? x : 70}%;top:${
       Number.isFinite(y) ? y : 22
     }%;--sticker-w:${width}px;--sticker-rot:${rotate}deg;--sticker-bg:${bg};--sticker-ink:${ink}"><div class="sticker-face"><div class="sticker-text">${text}</div></div></div>`;
   }
@@ -1308,6 +1557,11 @@
     .user-sticker.shape-ticket .sticker-face { border-radius: 6px; border: 1.5px dashed rgba(0,0,0,0.15); }
     .user-sticker.shape-heart .sticker-face { border-radius: 55% 55% 48% 48% / 48% 48% 62% 62%; border: 0; }
     .user-sticker.shape-cloud .sticker-face { border-radius: 40% 45% 40% 42% / 55% 50% 55% 48%; }
+    .user-sticker.is-check { min-height: 0; width: var(--sticker-w, 28px); }
+    .user-sticker.is-check .sticker-face {
+      min-height: 0 !important; aspect-ratio: 1; padding: 0.12rem !important;
+      font-size: 0.78rem; line-height: 1; border-width: 1.5px;
+    }
     .sheet-folio {
       position: absolute;
       right: 0.75rem;
@@ -1335,8 +1589,12 @@
       background: rgba(231,168,178,0.12);
     }
     .markdown-body ul { padding-left: 1.2em; }
-    .task-item { list-style: none; margin-left: -0.6em; }
-    .task-item input { margin-right: 0.4em; }
+    .task-item { list-style: none; margin-left: -0.6em; display: flex; gap: 0.45em; align-items: flex-start; }
+    .task-box {
+      flex: 0 0 auto; width: 1rem; height: 1rem; margin-top: 0.25rem;
+      border: 1.5px solid rgba(80,110,95,0.4); border-radius: 3px;
+      display: grid; place-items: center; font-size: 0.75rem; color: #3d5c4a;
+    }
     .task-item.done .task-text { text-decoration: line-through; opacity: 0.7; }
     /* PDF page size = 成品页画布尺寸（与屏幕分页同一套宽高，不重排、不缩进 A4） */
     @page { size: ${pageSizeCss}; margin: 0; }
@@ -1518,9 +1776,9 @@
   }
 
   async function ensurePdfLibs() {
-    if (!window.html2canvas) await loadScriptOnce("html2canvas.min.js");
+    if (!window.html2canvas) await loadScriptOnce("vendor/html2canvas.min.js");
     if (!((window.jspdf && window.jspdf.jsPDF) || window.jsPDF)) {
-      await loadScriptOnce("jspdf.umd.min.js");
+      await loadScriptOnce("vendor/jspdf.umd.min.js");
     }
     if (!window.html2canvas) throw new Error("未加载 html2canvas");
     const jsPDF = (window.jspdf && window.jspdf.jsPDF) || window.jsPDF;
@@ -1722,7 +1980,8 @@
       const pageHmm = doc.pageHmm;
 
       // Ask for save path immediately (user-gesture window) before long render.
-      if (window.showSaveFilePicker) {
+      // 桌面模式（pywebview）跳过 showSaveFilePicker，改由 Python 端弹保存对话框
+      if (!IS_PYWEBVIEW && window.showSaveFilePicker) {
         try {
           fileHandle = await window.showSaveFilePicker({
             suggestedName: filename,
@@ -1746,6 +2005,25 @@
       if (quality.id === "vector") {
         if (demoMode) {
           throw new Error("网页 Demo 不支持矢量导出，请改用「高清位图」或本地程序");
+        }
+        if (IS_PYWEBVIEW) {
+          // 桌面模式：直接调 Python 生成矢量 PDF + 弹保存对话框
+          setExportStatus("正在无头矢量打印…");
+          setStatus("正在无头矢量打印…");
+          const result = await window.pywebview.api.save_pdf_vector(doc.html, filename);
+          if (result && result.startsWith("ERROR:")) {
+            throw new Error(result.substring(6).trim());
+          }
+          if (!result) {
+            setExportStatus("已取消保存");
+            setStatus("已取消 PDF 保存");
+            return;
+          }
+          const msg = `已保存矢量 PDF · ${Math.max(1, pageHtmls.length)} 页 · ${doc.stageW}×${doc.stageH}px（约 ${doc.pageWmm}×${doc.pageHmm}mm）`;
+          setExportStatus(msg);
+          setStatus(msg);
+          closeExportModal();
+          return;
         }
         const caps = await probeVectorPdfSupport();
         if (!caps.vector) {
@@ -1816,7 +2094,19 @@
       }
 
       const blob = pdf.output("blob");
-      if (fileHandle) {
+      if (IS_PYWEBVIEW) {
+        // 桌面模式：转 base64 调 Python 保存
+        const b64 = await blobToB64(blob);
+        const result = await window.pywebview.api.save_blob(b64, filename);
+        if (result && result.startsWith("ERROR:")) {
+          throw new Error(result.substring(6).trim());
+        }
+        if (!result) {
+          setExportStatus("已取消保存");
+          setStatus("已取消 PDF 保存");
+          return;
+        }
+      } else if (fileHandle) {
         const writable = await fileHandle.createWritable();
         await writable.write(blob);
         await writable.close();
@@ -1849,7 +2139,7 @@
     }
   }
 
-  function exportPrintable({ includeStickers = false } = {}) {
+  async function exportPrintable({ includeStickers = false } = {}) {
     try {
       // Ensure latest markdown + live page-stage size are current
       const html = buildPreviewHtml(editor.value);
@@ -1857,9 +2147,27 @@
       paginateHtml(html);
       const doc = buildPrintableDocument({ includeStickers });
       const filename = `${doc.fileBase}-打印.html`;
+
+      if (IS_PYWEBVIEW) {
+        // 桌面模式：转 base64 调 Python，用系统浏览器打开导出页
+        // 系统浏览器支持 window.print() 和 <a download>，完美适配打印和下载
+        setExportStatus("正在打开导出页…");
+        const b64 = await blobToB64(new Blob([doc.html], { type: "text/html;charset=utf-8" }));
+        const result = await window.pywebview.api.open_html_in_browser(b64);
+        if (result && result.startsWith("ERROR:")) {
+          throw new Error(result.substring(6).trim());
+        }
+        setStatus(
+          `已打开导出页（${pageHtmls.length} 页 · ${
+            includeStickers ? "含贴纸" : "不含贴纸"
+          } · 可下载 HTML / 系统打印；PDF 请用主界面「下载 PDF」）`
+        );
+        closeExportModal();
+        return;
+      }
+
       const blob = new Blob([doc.html], { type: "text/html;charset=utf-8" });
       const url = URL.createObjectURL(blob);
-
       // Do NOT use "noopener" in window.open features: it makes the return value null
       // in Chromium, so the old code always thought the popup was blocked.
       const win = window.open(url, "_blank");
@@ -1910,13 +2218,26 @@
     render();
   }
 
-  preview?.addEventListener("click", (e) => {
-    const target = e.target;
-    if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
-    const raw = target.dataset.taskIndex;
-    const index = raw != null ? Number(raw) : -1;
-    if (index >= 0) toggleCheckboxAtIndex(index, target.checked);
-  });
+  function pasteCheckSticker() {
+    if (!stickersEnabled) setStickersEnabled(true);
+    const rot = -10 + Math.floor(Math.random() * 16);
+    userStickers.push({
+      id: `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      text: "✓",
+      kind: "check",
+      shape: "round",
+      bg: "#f3d0d6",
+      ink: "#5a3a42",
+      rotate: rot,
+      width: 28,
+      page: currentPage,
+      x: 62 + Math.random() * 22,
+      y: 20 + Math.random() * 40,
+    });
+    saveUserStickers();
+    renderUserStickers();
+    setStatus(`已在成品第 ${currentPage + 1} 页贴上小勾 · 可拖动 / 翘边撕掉`);
+  }
 
   btnPagePrev?.addEventListener("click", () => goPage(-1));
   btnPageNext?.addEventListener("click", () => goPage(1));
@@ -2035,9 +2356,15 @@
     root.style.setProperty("--margin-left", margin.left || "2.1rem");
     root.style.setProperty("--margin-color", margin.color || "rgba(231,168,178,0.45)");
 
+    // 换肤后解除横宽高度锁定，按新纸面重测
+    frozenFluidMaxH = 0;
+    frozenFluidWidth = 0;
+    // 纸面 CSS 变量写入后再量一次，避免用到换肤前的旧高度
     requestAnimationFrame(() => {
-      if (latestPreviewHtml) schedulePaginate(latestPreviewHtml);
-      else render();
+      requestAnimationFrame(() => {
+        if (latestPreviewHtml) schedulePaginate(latestPreviewHtml);
+        else render();
+      });
     });
   }
 
@@ -2057,10 +2384,10 @@
     return `journal-user-stickers:${path || "__blank__"}`;
   }
 
-  function loadUserStickers() {
+  function loadUserStickers(stored) {
     try {
       const raw = localStorage.getItem(stickerStorageKey(currentPath));
-      userStickers = raw ? JSON.parse(raw) : [];
+      userStickers = stored ?? (raw ? JSON.parse(raw) : []);
       if (!Array.isArray(userStickers)) userStickers = [];
       userStickers = userStickers.map((s) => ({
         ...s,
@@ -2071,9 +2398,47 @@
     }
   }
 
-  function saveUserStickers() {
-    localStorage.setItem(stickerStorageKey(currentPath), JSON.stringify(userStickers));
+  let stickerWrites = Promise.resolve();
+  let stickerError = "";
+  let closing = false;
+
+  async function journalStickers(action, payload) {
+    const res = await fetch("/api/journal/" + action, {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      keepalive: true, body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    return data;
   }
+
+  function saveUserStickers() {
+    if (demoMode || !currentPath) {
+      localStorage.setItem(stickerStorageKey(currentPath), JSON.stringify(userStickers));
+      return;
+    }
+    const payload = {path: currentPath, items: structuredClone(userStickers)};
+    stickerWrites = stickerWrites.then(() => journalStickers("stickers-put", payload))
+      .then(() => {stickerError = "";})
+      .catch(err => {
+        stickerError = "贴纸未保存：" + err.message;
+        setStatus(stickerError);
+      });
+  }
+
+  window.qyPrepareClose = async () => {
+    await stickerWrites;
+    if ((dirty || stickerError) && !confirm((stickerError || "还有未保存的文字") + "，确定离开？")) return false;
+    closing = true;
+    return true;
+  };
+  window.addEventListener("beforeunload", e => {
+    if (!closing && (dirty || stickerError)) {e.preventDefault();e.returnValue = "";}
+  });
+  document.getElementById("btnJournal")?.addEventListener("click", async e => {
+    e.preventDefault();
+    if (await window.qyPrepareClose()) location.assign("./");
+  });
 
   function setStickersEnabled(on) {
     stickersEnabled = !!on;
@@ -2114,10 +2479,11 @@
   }
 
   function applyStickerElStyle(el, s) {
-    el.className = `user-sticker shape-${s.shape || "note"}`;
+    const isCheck = s.kind === "check" || s.text === "✓";
+    el.className = `user-sticker shape-${s.shape || "note"}${isCheck ? " is-check" : ""}`;
     el.style.left = `${s.x ?? 70}%`;
     el.style.top = `${s.y ?? 22}%`;
-    el.style.setProperty("--sticker-w", `${s.width || 128}px`);
+    el.style.setProperty("--sticker-w", `${isCheck ? s.width || 28 : s.width || 128}px`);
     el.style.setProperty("--sticker-rot", `${s.rotate ?? -4}deg`);
     el.style.setProperty("--sticker-bg", s.bg || "#fff8f4");
     el.style.setProperty("--sticker-ink", s.ink || "#4a3d42");
@@ -2678,6 +3044,8 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await stickerWrites;
+      const stickers = await journalStickers("stickers", {path:data.path || path});
       editor.value = data.content || "";
       setCurrentFile(data.path || path, data.name);
       dirty = false;
@@ -2687,7 +3055,8 @@
         : "";
       if (dir !== currentDir) await refreshList(dir, false);
       else paintBrowse();
-      loadUserStickers();
+      loadUserStickers(stickers.items);
+      if (stickers.items == null && userStickers.length) saveUserStickers();
       renderUserStickers();
       render();
       setStatus("已打开");
@@ -3080,6 +3449,7 @@
     if (e.target === exportModal) closeExportModal();
   });
   document.getElementById("btnAddSticker")?.addEventListener("click", () => openStickerModal());
+  document.getElementById("btnPasteCheck")?.addEventListener("click", () => pasteCheckSticker());
   document.getElementById("btnClearStickers")?.addEventListener("click", () => {
     const onPage = userStickers.filter((s) => normalizeStickerPage(s) === currentPage);
     if (!onPage.length) {
@@ -3220,6 +3590,9 @@
       return;
     }
     if (!confirm("退出青叶笺？未保存的修改会丢失，本地服务也会关闭。")) return;
+    await stickerWrites;
+    dirty = false;
+    closing = true;
     try {
       await fetch("/api/shutdown", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     } catch {}
@@ -3280,11 +3653,27 @@
 
   if (pageStage && typeof ResizeObserver !== "undefined") {
     let resizeTick = null;
+    let lastStageSizeKey = "";
     const ro = new ResizeObserver(() => {
+      if (paginateInFlight || Date.now() < paginateQuietUntil) return;
       clearTimeout(resizeTick);
       resizeTick = setTimeout(() => {
+        if (paginateInFlight || Date.now() < paginateQuietUntil) return;
+        const w = Math.round(pageStage.clientWidth);
+        const h = Math.round(pageStage.clientHeight);
+        const key = `${w}x${h}:${document.body.dataset.paperSize || ""}:${
+          document.body.dataset.paperOrient || ""
+        }:${document.body.dataset.paperAspect || ""}`;
+        if (key === lastStageSizeKey) return;
+        // 横宽/铺满：忽略微小尺寸抖动；窗口明显拉高/拉宽仍重分页
+        if (lastStageSizeKey && document.body.dataset.paperFixed !== "1") {
+          const prevSize = lastStageSizeKey.split(":")[0] || "";
+          const [pw, ph] = prevSize.split("x").map((n) => Number(n) || 0);
+          if (Math.abs(w - pw) < 10 && Math.abs(h - ph) < 28) return;
+        }
+        lastStageSizeKey = key;
         if (latestPreviewHtml) schedulePaginate(latestPreviewHtml);
-      }, 120);
+      }, 160);
     });
     ro.observe(pageStage);
   }
@@ -3296,6 +3685,8 @@
     paintFonts();
     loadUserStickers();
     renderUserStickers();
+
+    const bootOpen = (new URLSearchParams(location.search).get("open") || "").trim();
 
     if (!DEMO_FORCED) {
       try {
@@ -3317,7 +3708,16 @@
     await loadSkins();
     if (demoMode) await initDemoMode();
     else {
-      await refreshList("", true);
+      // 命令行 /「打开方式」传入的文件优先，勿自动打开示例学习计划
+      await refreshList("", !bootOpen);
+      if (bootOpen) {
+        try {
+          await openFile(bootOpen);
+        } catch (err) {
+          console.warn(err);
+          setStatus(`无法打开启动文件：${bootOpen}`);
+        }
+      }
       startLocalSessionWatchdog();
     }
   })();
@@ -3353,6 +3753,5 @@
       }
     };
     window.addEventListener("pagehide", gone);
-    window.addEventListener("beforeunload", gone);
   }
 })();

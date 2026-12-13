@@ -29,47 +29,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-# 以本文件所在目录为应用根目录，确保 server.py 的 APP_ROOT 指向这里
-# PyInstaller onefile 模式：静态资源在 _MEIPASS（临时目录），用户数据在 exe 所在目录
-# PyInstaller onedir  模式：静态资源在 _MEIPASS（其实是 exe\_internal），首次启动拷到 APP_DIR
-if getattr(sys, "frozen", False):
-    _MEIPASS = Path(sys._MEIPASS)
-    APP_DIR = Path(sys.executable).resolve().parent
-    import shutil
-
-    def _ensure_resource(src: Path, dst: Path, *, overwrite: bool = False) -> None:
-        """把 _MEIPASS 里的资源拷到 APP_DIR。
-
-        overwrite=False：仅补缺失（用户文档/皮肤等）。
-        overwrite=True：始终用内置副本覆盖（程序代码，保证升级后生效）。
-        """
-        if not src.exists():
-            return
-        if src.is_dir():
-            if not dst.exists():
-                shutil.copytree(src, dst)
-                return
-            for item in src.iterdir():
-                _ensure_resource(item, dst / item.name, overwrite=overwrite)
-        else:
-            if overwrite or not dst.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-
-    # onedir 下 _MEIPASS 是 <exe>\_internal；程序文件覆盖拷贝，用户内容只补缺失
-    for _name in [
-        "index.html", "markdown.html", "styles.css", "app.js", "studio",
-        "marked.min.js", "html2canvas.min.js", "jspdf.umd.min.js",
-        "server.py",
-    ]:
-        _ensure_resource(_MEIPASS / _name, APP_DIR / _name, overwrite=True)
-    for _name in ["skins", "templates", "fonts", "sounds", "document", "help"]:
-        _ensure_resource(_MEIPASS / _name, APP_DIR / _name, overwrite=False)
-else:
-    APP_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(APP_DIR))
-
-import server as qy  # noqa: E402  复用现有 server.py
+from app import server as qy
 
 
 def _clear_mark_of_the_web(*roots: Path) -> int:
@@ -118,7 +78,7 @@ if getattr(sys, "frozen", False):
 
     _meipass = Path(sys._MEIPASS)
     _pynet_runtime = _meipass / "pythonnet" / "runtime"
-    _cleared = _clear_mark_of_the_web(APP_DIR, _meipass, _pynet_runtime)
+    _cleared = _clear_mark_of_the_web(qy.APP_ROOT, _meipass, _pynet_runtime)
     try:
         qy.log_line(f"Cleared Mark-of-the-Web streams: {_cleared}")
     except Exception:
@@ -158,10 +118,6 @@ if getattr(sys, "frozen", False):
         sys.exit(1)
 
 import webview  # noqa: E402
-
-# 打包模式下让 server.py 的 APP_ROOT 指向 exe 所在目录（含用户数据）
-if getattr(sys, "frozen", False):
-    qy.APP_ROOT = APP_DIR
 
 HOST = qy.HOST  # "127.0.0.1"
 PORT = qy.PORT  # 8765（首选端口，被占用时自动递增）

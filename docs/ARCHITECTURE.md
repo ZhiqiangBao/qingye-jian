@@ -2,9 +2,10 @@
 
 ## 入口
 
-- `index.html` 加载 `studio/main.js`。`desktop.py` 内嵌 WebView2，`server.py` 提供本地 HTTP 入口。两者共用手账库。
-- `markdown.html` 和 `app.js` 保留原 Markdown 文件工作区。启动时的 `?open=文件名.md` 会进入这里。贴纸按工作区绝对路径隔离，旧的本地贴纸在首次打开对应文件时读入。
-- 静态构建由 `packaging/sync_pages_demo.py` 生成，HTML 标记 `data-demo="1"`。静态端使用 IndexedDB。桌面服务不可用时不自动切换到空的浏览器库。
+- 在项目根目录运行 `python -m app.server --open` 或 `python -m app.desktop`。两者都使用 `app/server.py` 和同一份手账库。源码模式从 `app/web/` 提供网页，打包版直接读取 `_internal/web/`。
+- `app/web/index.html` 加载 `studio/main.js`。首次进入会生成一张可写的内页。浏览时不建空册，首次修改或主动保存时写入整本。后续编辑在同一事务中保存当前页 ID 和改动。重新启动时跳过模板和已归档手账，按最近修改时间打开手账并恢复到上次编辑的内页。找不到页 ID 时打开第一页。
+- `app/web/markdown.html` 和 `markdown/app.js` 保留原 Markdown 文件工作区。启动时的 `?open=文件名.md` 会进入这里。贴纸按工作区绝对路径隔离。第三方脚本放在 `app/web/vendor/`。
+- `packaging/assets.py` 统一桌面与在线演示的资源路径。`python packaging/sync_pages_demo.py` 生成 `build/pages/`，只复制示例笔记。静态端以 `data-demo="1"` 标识，使用 IndexedDB 保存。
 
 ## 模型与边界
 
@@ -23,7 +24,7 @@
 
 `library.js` 中的 Writer 聚合已变更页，输入暂停约 320 ms 后提交。写入中新增的编辑进入下一批，失败时保留脏页。切换手账和桌面关闭会等待未完成写入。异常强制结束仍可能丢失尚未提交的最后操作。
 
-`journal_store.py` 用 SQLite 事务在同一批次校验版本、更新元数据和页序、替换改动页并删除已移除的页面。版本冲突返回 HTTP 409，由用户另存副本。打开时读取页面结构，页面图片另存于素材表，通过 SHA-256 去重并按需读取。桌面数据库不在程序静态资源目录中。当前没有素材垃圾回收，归档也不会删除文件。
+`app/journal_store.py` 用 SQLite 事务在同一批次校验版本、更新元数据和页序、替换改动页并删除已移除的页面。版本冲突返回 HTTP 409，由用户另存副本。打开时读取页面结构，页面图片另存于素材表，通过 SHA-256 去重并按需读取。桌面数据库不在程序静态资源目录中。当前没有素材垃圾回收，归档也不会删除文件。
 
 `.qyj` 和 `.qyt` 是版本化 JSON 包，包含文档和引用素材的数据 URL。它们未加密。导入时校验版本、元素与图片摘要，再以新身份保存。当前格式不承诺任意 Markdown 与自由布局之间无损转换。
 

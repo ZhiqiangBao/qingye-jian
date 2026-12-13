@@ -291,6 +291,37 @@ h4 {
   background: white;
   box-shadow: 0 1px 4px #2b493c1c;
 }
+.seg.direction {
+  margin: 0;
+}
+.seg.direction button {
+  flex: 1;
+  padding-inline: 4px;
+}
+#left select[aria-label="本页底纸"] {
+  width: 100%;
+  font-size: 13px;
+}
+#stage .leaf:has(.journal-body) .kind-date:not(:hover, :focus-within),
+#stage .leaf .journal-body.fillable:not(.overrun),
+#stage .journal-body textarea:focus {
+  outline: none;
+  background: transparent;
+}
+#stage .journal-body textarea::placeholder {
+  opacity: 0.64;
+}
+.journal-body .piece-body {
+  --hair: rgba(92, 113, 89, 0.26);
+}
+.blank-start {
+  position: absolute;
+  inset: 6%;
+  justify-content: start;
+  align-items: start;
+  color: #617365;
+  font-size: 5mm;
+}
 #workspace {
   display: flex;
   flex: 1;
@@ -950,6 +981,9 @@ dialog > .row {
   }
   #foot > button:first-child {
     display: flex;
+    gap: 4px;
+    padding-inline: 4px;
+    flex: none;
   }
   #foot {
     display: flex;
@@ -1058,6 +1092,10 @@ dialog > .row {
   #commands .compact span {
     display: none;
   }
+  #commands [data-do="design"] span,
+  #commands [data-do="fill"] span {
+    display: inline;
+  }
   .counter {
     min-width: 48px;
   }
@@ -1072,6 +1110,19 @@ dialog > .row {
   }
   dialog {
     padding: 18px 16px;
+  }
+}
+@media (max-width: 370px) {
+  #mast .brand {
+    font-size: 0;
+    gap: 0;
+  }
+  #foot .icon {
+    min-width: 24px;
+    width: 24px;
+  }
+  #foot button {
+    padding-inline: 3px;
   }
 }
 @media (max-height: 540px) {

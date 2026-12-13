@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1] / "build" / "desktop"
 OUT_ICO = ROOT / "qingye-jian.ico"
 OUT_PNG = ROOT / "qingye-jian.png"
 
@@ -57,6 +57,7 @@ def draw_icon(size: int) -> Image.Image:
 
 
 def main() -> None:
+    ROOT.mkdir(parents=True, exist_ok=True)
     base = draw_icon(256)
     base.save(OUT_PNG)
     icons = [draw_icon(s) for s in (16, 32, 48, 64, 128, 256)]

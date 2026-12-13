@@ -55,6 +55,32 @@ export function book(title, pages = [page()], kind = "book") {
     archived: false,
   };
 }
+// A first page is an ordinary editable sheet. Nothing is saved just by looking at it.
+export function firstJournal(date = localDate()) {
+  const sheet = page([
+    item("date", 14, 12, 88, 12, {
+      label: "日期", value: date, auto: true, size: 5.8, color: "#466456",
+    }),
+    item("art", 106, 3, 30, 29, {
+      label: "银杏叶", content: "leaf", angle: 9, opacity: 0.92,
+    }),
+    item("text", 14, 32, 120, 153, {
+      label: "写下今天的事…", role: "journal", size: 5.3, gap: 9, ruling: "lines",
+    }),
+    item("folio", 59, 193, 30, 8, {
+      size: 3.7, gap: 6, color: "#8c8d78", font: "roman", align: "center",
+    }),
+  ], "#fffdf5");
+  return book("日常手账", [sheet]);
+}
+
+export function lastBook(entries) {
+  return entries.find((entry) => entry.kind === "book" && !entry.archived);
+}
+export function writingPosition(doc) {
+  return Math.max(0, doc.pages.findIndex((p) => p.id === doc.resumePage));
+}
+
 export function item(type, x, y, w, h, props = {}) {
   const fixed = ["seal", "art", "shape", "paper", "folio"].includes(type);
   return {
@@ -116,6 +142,7 @@ export function duplicate(doc, title, kind = doc.kind, clear = false) {
     archived: false,
     pages: doc.pages.map((p) => newPage(p, clear)),
   };
+  delete next.resumePage;
   if (kind === "template") {
     for (const p of next.pages) {
       // Freehand notes are private. Only a stroke drawn in a template is decoration.

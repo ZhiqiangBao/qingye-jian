@@ -85,7 +85,7 @@ export const openBook = async (id, preview = false) => validate(await request("o
 export const list = async () => (await request("shelf")).entries;
 export function transaction(doc, dirty) {
   const { pages, rev, ...meta } = doc;
-  const changed = pages.filter((p) => !dirty || dirty.has(p.id)).map(copy);
+  const changed = pages.filter((p) => !rev || !dirty || dirty.has(p.id)).map(copy);
   if (changed.length) validate({ ...meta, pages: changed });
   return { rev, meta, order: pages.map((p) => p.id), pages: changed };
 }

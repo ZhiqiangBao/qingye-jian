@@ -7,8 +7,8 @@ import unittest
 import threading
 from unittest.mock import patch
 
-from journal_store import request, Conflict
-from server import cleanup_print_job, wait_for_pdf
+from app.journal_store import request, Conflict
+from app.server import cleanup_print_job, wait_for_pdf
 
 
 class Storage(unittest.TestCase):
@@ -69,7 +69,7 @@ class Storage(unittest.TestCase):
                 raise PermissionError("profile busy")
             remove(path)
 
-        with patch("server.shutil.rmtree", side_effect=busy_once):
+        with patch("app.server.shutil.rmtree", side_effect=busy_once):
             cleanup_print_job(root)
         self.assertFalse(root.exists())
         self.assertEqual(attempts, [root, root])
