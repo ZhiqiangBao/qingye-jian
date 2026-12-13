@@ -58,7 +58,7 @@ if getattr(sys, "frozen", False):
 
     # onedir 下 _MEIPASS 是 <exe>\_internal；程序文件覆盖拷贝，用户内容只补缺失
     for _name in [
-        "index.html", "styles.css", "app.js",
+        "index.html", "markdown.html", "styles.css", "app.js", "studio",
         "marked.min.js", "html2canvas.min.js", "jspdf.umd.min.js",
         "server.py",
     ]:
@@ -230,9 +230,10 @@ qy.pick_workspace_folder = _patched_pick_workspace_folder
 class JsApi:
     def __init__(self) -> None:
         self._window = None
+        self._approved = False
         self._min_w = 320
         self._min_h = 240
-        self._title = "青叶笺 · 学习计划"
+        self._title = "青叶笺 · 手账"
 
     def _bind(self, window) -> None:
         self._window = window
@@ -244,6 +245,10 @@ class JsApi:
             return ctypes.windll.user32.FindWindowW(None, self._title) or 0
         except Exception:
             return 0
+
+    def finish_close(self) -> bool:
+        self._approved = True
+        return self.close_window()
 
     def close_window(self) -> bool:
         """由注入的 JS 调用：关闭原生窗口（同时触发 closed 事件停服务）。"""
@@ -518,7 +523,7 @@ function markNoDrag(){
  });}catch(e){}
 }
 markNoDrag();
-try{
+if(!document.getElementById("app"))try{
  var mo=new MutationObserver(function(){markNoDrag();});
  mo.observe(document.documentElement,{childList:true,subtree:true});
 }catch(e){}
@@ -818,7 +823,7 @@ def main() -> None:
 
     api = JsApi()
     window = webview.create_window(
-        title="青叶笺 · 学习计划",
+        title="青叶笺 · 手账",
         url=base_url,
         width=1280,
         height=860,
@@ -838,13 +843,31 @@ def main() -> None:
         except Exception as e:
             qy.log_line(f"frameless JS inject err: {e}")
 
-    def _on_closing() -> None:
-        """用户点窗口右上角×：先置 STOP_EVENT，再由 closed 做详细清理。
-        returning False 不会阻止关闭，只是趁机拉电源闸。"""
-        _shutdown_cleanup(httpd, api)
+    def _on_closing() -> bool:
+        # WebView2 must return to the UI loop before it can resolve pending writes.
+        if api._approved or not window.events.loaded.is_set():
+            return True
+
+        def request_close():
+            try:
+                window.evaluate_js("""
+                    if (!window.qyClosing) {
+                      window.qyClosing = true;
+                      Promise.resolve(window.qyPrepareClose ? window.qyPrepareClose() : true)
+                        .then(ok => { if (ok) window.pywebview.api.finish_close(); })
+                        .finally(() => { window.qyClosing = false; });
+                    }
+                """)
+            except Exception as exc:
+                qy.log_line(f"Close check unavailable: {exc}")
+                import ctypes
+                if ctypes.windll.user32.MessageBoxW(0, "无法确认保存结果。仍要退出吗？", "青叶笺", 0x34) == 6:
+                    api.finish_close()
+
+        threading.Thread(target=request_close, daemon=True).start()
+        return False
 
     def _on_closed() -> None:
-        """兜底：如果 closing 没被触发或中间某步未执行完，再来一次。"""
         _shutdown_cleanup(httpd, api)
 
     window.events.loaded += _on_loaded

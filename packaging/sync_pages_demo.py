@@ -1,4 +1,4 @@
-"""Sync a static GitHub Pages demo into docs/."""
+"""Build the deployable Pages directory without replacing a local docs checkout."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCS = ROOT / "docs"
+DOCS = ROOT / "build" / "pages"
 
 FILES = (
     "app.js",
@@ -19,7 +19,7 @@ FILES = (
 DIRS = (
     "skins",
     "help",
-    "document",
+    "studio",
     "templates",
 )
 
@@ -32,7 +32,7 @@ def patch_index(src: Path, dest: Path) -> None:
         "<title>青叶笺 · 在线 Demo</title>",
         1,
     )
-    if "demo-banner" not in html:
+    if src.name == "markdown.html" and "demo-banner" not in html:
         html = html.replace(
             '<body data-theme="qingye">',
             '<body data-theme="qingye">\n'
@@ -46,25 +46,27 @@ def patch_index(src: Path, dest: Path) -> None:
 
 def main() -> None:
     if DOCS.exists():
+        if DOCS.resolve() != ROOT / "build" / "pages":
+            raise ValueError("Unexpected build path")
         shutil.rmtree(DOCS)
     DOCS.mkdir(parents=True)
 
     patch_index(ROOT / "index.html", DOCS / "index.html")
+    patch_index(ROOT / "markdown.html", DOCS / "markdown.html")
     for name in FILES:
         shutil.copy2(ROOT / name, DOCS / name)
     for name in DIRS:
         shutil.copytree(ROOT / name, DOCS / name)
 
-    # Drop private-looking extras; keep demo sample + templates
-    for p in (DOCS / "document").glob("*.md"):
-        if p.name != "示例学习计划.md":
-            p.unlink()
+    sample = ROOT / "document" / "示例学习计划.md"
+    (DOCS / "document").mkdir()
+    shutil.copy2(sample, DOCS / "document" / sample.name)
 
     readme = DOCS / "README.md"
     readme.write_text(
         "# 青叶笺 · GitHub Pages Demo\n\n"
         "本目录由 `python packaging/sync_pages_demo.py` 生成。\n"
-        "在仓库 Settings → Pages 中选择 Deploy from branch，文件夹选 `/docs`。\n",
+        "由 GitHub Actions 发布静态内容。\n",
         encoding="utf-8",
     )
 

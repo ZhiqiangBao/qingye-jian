@@ -1,0 +1,284 @@
+/* Print and interactive pages share physical units and font metrics. */
+.leaf,
+.leaf * {
+  box-sizing: border-box;
+}
+.leaf {
+  position: relative;
+  flex: none;
+  isolation: isolate;
+  overflow: hidden;
+  color: #32483e;
+  line-height: 1;
+  user-select: none;
+  --hair: rgba(103, 105, 82, 0.34);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.leaf.economy {
+  filter: grayscale(1);
+  --hair: #bbb;
+}
+.leaf [data-lines],
+.leaf[data-lines] {
+  background-size: var(--pitch) var(--pitch);
+}
+.leaf [data-lines="lines"],
+.leaf[data-lines="lines"] {
+  background-image: linear-gradient(to top, var(--hair) 0.2mm, transparent 0.2mm);
+}
+.leaf [data-lines="columns"],
+.leaf[data-lines="columns"] {
+  background-image: linear-gradient(to right, var(--hair) 0.2mm, transparent 0.2mm);
+  background-position: right top;
+}
+.leaf [data-lines="grid"],
+.leaf[data-lines="grid"] {
+  background-image:
+    linear-gradient(to top, var(--hair) 0.18mm, transparent 0.18mm),
+    linear-gradient(to right, var(--hair) 0.18mm, transparent 0.18mm);
+}
+.leaf [data-lines="dots"],
+.leaf[data-lines="dots"] {
+  background-image: radial-gradient(circle at center, var(--hair) 0.34mm, transparent 0.37mm);
+}
+.piece {
+  position: absolute;
+  pointer-events: none;
+}
+.piece-body {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.piece-body img,
+.piece-body svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.leaf .kind-photo .piece-body {
+  background-size: 100% 100%;
+}
+.leaf .kind-photo .photo-frame {
+  --corner: linear-gradient(#898b7b, #898b7b);
+  background:
+    var(--corner) top left,
+    var(--corner) top right,
+    var(--corner) bottom left,
+    var(--corner) bottom right,
+    var(--corner) top left,
+    var(--corner) top right,
+    var(--corner) bottom left,
+    var(--corner) bottom right;
+  background-size:
+    4mm 0.25mm,
+    4mm 0.25mm,
+    4mm 0.25mm,
+    4mm 0.25mm,
+    0.25mm 4mm,
+    0.25mm 4mm,
+    0.25mm 4mm,
+    0.25mm 4mm;
+  background-repeat: no-repeat;
+}
+.piece-body button,
+.piece-body textarea,
+.piece-body .writing {
+  display: block;
+  border: 0;
+  outline-offset: -0.3mm;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  letter-spacing: inherit;
+  background: transparent;
+}
+.piece-body .writing {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  scrollbar-width: none;
+  font-variant-east-asian: normal;
+  text-orientation: mixed;
+  line-break: strict;
+}
+.piece-body textarea.writing {
+  user-select: text;
+  overflow: auto;
+  caret-color: #135340;
+}
+.piece-body textarea::placeholder {
+  color: currentColor;
+  opacity: 0.46;
+}
+.piece-body .date-field {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+.piece-body button {
+  cursor: pointer;
+}
+.piece.fillable {
+  pointer-events: auto;
+  outline: 0.18mm dashed #4665544a;
+  outline-offset: 0.55mm;
+}
+.piece.fillable:is(:hover, :focus-within) {
+  outline: 0.32mm solid #457763;
+  outline-offset: 0.55mm;
+  background: #ffffff40;
+}
+.piece.fillable.overrun {
+  outline: 0.5mm solid #aa402b;
+}
+.kind-seal .piece-body {
+  border-radius: 1.2mm;
+  padding: 0.75mm;
+}
+.red-seal {
+  border: 0.24mm solid #ffeada;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: #fff3e1;
+  border-radius: 0.7mm;
+}
+.kind-check .piece-body {
+  display: flex;
+  gap: 3mm;
+  align-items: center;
+}
+.kind-check .tick {
+  border: 0.3mm solid currentColor;
+  width: 5.5mm;
+  height: 5.5mm;
+  flex: none;
+  text-align: center;
+  line-height: 5mm;
+  font-family: system-ui;
+  font-size: 4mm;
+  margin: 0 0 1mm 1mm;
+}
+.kind-check .writing {
+  min-width: 0;
+}
+.dial text {
+  text-anchor: middle;
+  dominant-baseline: central;
+  font-family: Georgia, "KaiTi", serif;
+  fill: currentColor;
+}
+.piece-body .dial-control,
+.piece-body .photo-control {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  width: 100%;
+  height: 100%;
+  font-size: 4.6mm;
+}
+.piece-body .photo-control.over,
+.dial:has(path) + .dial-control {
+  opacity: 0;
+}
+.piece-body .photo-control.over:is(:hover, :focus-visible),
+.dial:has(path) + .dial-control:is(:hover, :focus-visible) {
+  opacity: 1;
+  background: #fff9eecf;
+}
+.calendar {
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: 1.2fr 1fr repeat(6, minmax(0, 1.3fr));
+  font-size: 0.88em;
+  line-height: 1.1;
+  text-align: center;
+}
+.calendar .month-head {
+  grid-column: span 7;
+  display: grid;
+  place-items: center;
+  font-size: 1.18em;
+}
+.weekday,
+.calendar .day {
+  display: grid;
+  place-items: center;
+}
+.calendar .day {
+  border-top: 0.2mm solid var(--hair);
+  border-left: 0.2mm solid var(--hair);
+}
+.calendar .day:nth-child(7n + 1) {
+  border-right: 0.2mm solid var(--hair);
+}
+.calendar .day:nth-last-child(-n + 7) {
+  border-bottom: 0.2mm solid var(--hair);
+}
+.calendar .marked {
+  background: #c0d3b5;
+  color: #294735;
+  font-weight: 600;
+}
+.calendar button:hover {
+  background-color: #d5e6d9;
+}
+.press {
+  display: flex;
+  align-items: flex-start;
+  position: relative;
+  overflow: hidden;
+  background: white;
+}
+.two-up .leaf + .leaf {
+  margin-left: 1mm;
+}
+.two-up::after,
+.binding {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 0.15mm dashed #aaa;
+  pointer-events: none;
+}
+.two-up::after {
+  content: "";
+  left: 50%;
+}
+.measure-print,
+.print-frame {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  visibility: hidden;
+}
+.calibration {
+  position: absolute;
+  bottom: 6mm;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 30mm;
+  height: 3mm;
+  border: solid #62685d;
+  border-width: 0 0.18mm 0.18mm;
+  text-align: center;
+  font: 2.3mm/2.8mm Georgia;
+  color: #4e504b;
+}

@@ -562,23 +562,6 @@
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
   }
 
-  function clampStickersToPageCount() {
-    const max = Math.max(0, pageHtmls.length - 1);
-    let changed = false;
-    for (const s of userStickers) {
-      const p = normalizeStickerPage(s);
-      if (s.page !== p) {
-        s.page = p;
-        changed = true;
-      }
-      if (s.page > max) {
-        s.page = max;
-        changed = true;
-      }
-    }
-    if (changed) saveUserStickers();
-  }
-
   /** 横宽/铺满分页高度锁定，避免读到中途因布局微抖回跳 */
   let frozenFluidMaxH = 0;
   let frozenFluidWidth = 0;
@@ -1022,7 +1005,7 @@
       frozenFluidMaxH = maxH;
       frozenFluidWidth = width;
     }
-    clampStickersToPageCount();
+    // Resizing the preview must not permanently reassign the sticker to another page.
     const keep = Math.min(Math.max(0, currentPage), pageHtmls.length - 1);
     showPage(keep);
   }
@@ -2401,10 +2384,10 @@
     return `journal-user-stickers:${path || "__blank__"}`;
   }
 
-  function loadUserStickers() {
+  function loadUserStickers(stored) {
     try {
       const raw = localStorage.getItem(stickerStorageKey(currentPath));
-      userStickers = raw ? JSON.parse(raw) : [];
+      userStickers = stored ?? (raw ? JSON.parse(raw) : []);
       if (!Array.isArray(userStickers)) userStickers = [];
       userStickers = userStickers.map((s) => ({
         ...s,
@@ -2415,9 +2398,47 @@
     }
   }
 
-  function saveUserStickers() {
-    localStorage.setItem(stickerStorageKey(currentPath), JSON.stringify(userStickers));
+  let stickerWrites = Promise.resolve();
+  let stickerError = "";
+  let closing = false;
+
+  async function journalStickers(action, payload) {
+    const res = await fetch("/api/journal/" + action, {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      keepalive: true, body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    return data;
   }
+
+  function saveUserStickers() {
+    if (demoMode || !currentPath) {
+      localStorage.setItem(stickerStorageKey(currentPath), JSON.stringify(userStickers));
+      return;
+    }
+    const payload = {path: currentPath, items: structuredClone(userStickers)};
+    stickerWrites = stickerWrites.then(() => journalStickers("stickers-put", payload))
+      .then(() => {stickerError = "";})
+      .catch(err => {
+        stickerError = "贴纸未保存：" + err.message;
+        setStatus(stickerError);
+      });
+  }
+
+  window.qyPrepareClose = async () => {
+    await stickerWrites;
+    if ((dirty || stickerError) && !confirm((stickerError || "还有未保存的文字") + "，确定离开？")) return false;
+    closing = true;
+    return true;
+  };
+  window.addEventListener("beforeunload", e => {
+    if (!closing && (dirty || stickerError)) {e.preventDefault();e.returnValue = "";}
+  });
+  document.getElementById("btnJournal")?.addEventListener("click", async e => {
+    e.preventDefault();
+    if (await window.qyPrepareClose()) location.assign("./");
+  });
 
   function setStickersEnabled(on) {
     stickersEnabled = !!on;
@@ -3023,6 +3044,8 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await stickerWrites;
+      const stickers = await journalStickers("stickers", {path:data.path || path});
       editor.value = data.content || "";
       setCurrentFile(data.path || path, data.name);
       dirty = false;
@@ -3032,7 +3055,8 @@
         : "";
       if (dir !== currentDir) await refreshList(dir, false);
       else paintBrowse();
-      loadUserStickers();
+      loadUserStickers(stickers.items);
+      if (stickers.items == null && userStickers.length) saveUserStickers();
       renderUserStickers();
       render();
       setStatus("已打开");
@@ -3566,6 +3590,9 @@
       return;
     }
     if (!confirm("退出青叶笺？未保存的修改会丢失，本地服务也会关闭。")) return;
+    await stickerWrites;
+    dirty = false;
+    closing = true;
     try {
       await fetch("/api/shutdown", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     } catch {}
@@ -3726,6 +3753,5 @@
       }
     };
     window.addEventListener("pagehide", gone);
-    window.addEventListener("beforeunload", gone);
   }
 })();

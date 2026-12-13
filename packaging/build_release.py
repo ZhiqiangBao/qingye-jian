@@ -16,13 +16,15 @@ ICON = PACK / "qingye-jian.ico"
 
 ASSET_FILES = (
     "index.html",
+    "markdown.html",
     "app.js",
     "styles.css",
     "marked.min.js",
     "html2canvas.min.js",
     "jspdf.umd.min.js",
 )
-ASSET_DIRS = ("templates", "skins", "help", "document", "licenses")
+ASSET_DIRS = ("templates", "skins", "help", "studio", "licenses")
+SAMPLE = APP_ROOT / "document" / "示例学习计划.md"
 
 
 def run(cmd: list[str]) -> None:
@@ -53,6 +55,11 @@ def pick_python() -> str:
 
 
 def main() -> None:
+    release = RELEASE
+    counter = 1
+    while release.exists():
+        counter += 1
+        release = RELEASE.with_name(f"{RELEASE.name}-{counter}")
     py = pick_python()
     sys.path.insert(0, str(PACK))
     subprocess.check_call([py, str(PACK / "make_icon.py")], cwd=APP_ROOT)
@@ -70,7 +77,7 @@ def main() -> None:
         run([py, "-m", "pip", "install", "pyinstaller"])
 
     # Clean previous build of this app
-    for path in (DIST / EXE_NAME, APP_ROOT / "build" / EXE_NAME, RELEASE):
+    for path in (DIST / EXE_NAME, APP_ROOT / "build" / EXE_NAME):
         if path.exists():
             shutil.rmtree(path)
 
@@ -79,6 +86,7 @@ def main() -> None:
         datas += ["--add-data", f"{APP_ROOT / name};."]
     for name in ASSET_DIRS:
         datas += ["--add-data", f"{APP_ROOT / name};{name}"]
+    datas += ["--add-data", f"{SAMPLE};document"]
 
     run(
         [
@@ -94,7 +102,11 @@ def main() -> None:
             "--icon",
             str(ICON),
             *datas,
-            str(APP_ROOT / "server.py"),
+            "--hidden-import", "webview.platforms.edgechromium",
+            "--hidden-import", "pythonnet",
+            "--hidden-import", "clr_loader",
+            "--hidden-import", "clr",
+            str(APP_ROOT / "desktop.py"),
         ]
     )
 
@@ -102,36 +114,38 @@ def main() -> None:
     if not (built / f"{EXE_NAME}.exe").is_file():
         raise SystemExit(f"build missing: {built}")
 
-    RELEASE.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(built, RELEASE)
+    release.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(built, release)
+    (release / "document").mkdir(exist_ok=True)
+    shutil.copy2(SAMPLE, release / "document" / SAMPLE.name)
 
     # Also place assets beside the exe for immediate first run / easy editing
     for name in ASSET_FILES:
-        shutil.copy2(APP_ROOT / name, RELEASE / name)
+        shutil.copy2(APP_ROOT / name, release / name)
     for name in ASSET_DIRS:
-        dest = RELEASE / name
+        dest = release / name
         if dest.exists():
             shutil.rmtree(dest)
         shutil.copytree(APP_ROOT / name, dest)
 
     # Ship a single Chinese-named launcher (PyInstaller still builds as EXE_NAME).
-    built_exe = RELEASE / f"{EXE_NAME}.exe"
-    friendly = RELEASE / "青叶笺.exe"
+    built_exe = release / f"{EXE_NAME}.exe"
+    friendly = release / "青叶笺.exe"
     if friendly.exists():
         friendly.unlink()
     built_exe.replace(friendly)
 
-    readme = RELEASE / "使用说明.txt"
+    readme = release / "使用说明.txt"
     readme.write_text(
         "青叶笺\n"
         "======\n\n"
         "双击「青叶笺.exe」即可启动（无黑色终端窗口）。\n"
-        "浏览器会自动打开编辑器。\n"
-        "关闭编辑器标签页后，后台会在几秒内自动退出；也可点顶部「退出」立即关闭。\n\n"
+        "从模板馆选择样张，点击「使用模板」开始填写。点击「改版式」调整布局。\n"
+        "手账自动保存在 %LOCALAPPDATA%\\QingyeJian 中，可从更多操作导出备份。\n"
+        "Markdown 笔记保留在原工作区。关闭窗口前请确认已保存。\n\n"
         "导出 PDF：\n"
         "- 推荐「矢量」：需本机已安装 Microsoft Edge 或 Google Chrome。\n"
-        "- 若未安装浏览器，可改用「高清/标准位图」。\n"
-        "- 在线 GitHub Demo 不提供 PDF，请用本桌面版。\n\n"
+        "- 打印手账请选择实际大小 100%。请先试打一页检查装订边及打印机留白。\n\n"
         "文件夹说明：\n"
         "- document/   默认笔记内容\n"
         "- templates/  计划模板\n"
@@ -142,7 +156,7 @@ def main() -> None:
     )
 
     print()
-    print(f"Release ready: {RELEASE}")
+    print(f"Release ready: {release}")
     print(f"Launch: {friendly}")
 
 
