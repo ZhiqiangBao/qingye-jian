@@ -7,29 +7,19 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_ROOT = Path(__file__).resolve().parent.parent
-PACK = Path(__file__).resolve().parent
-DIST = APP_ROOT / "dist"
-RELEASE = APP_ROOT / "release" / "qingye-jian"
-EXE_NAME = "QingyeJian"
-ICON = PACK / "qingye-jian.ico"
+from assets import CONTENT, ROOT, SAMPLE, WEB, copy_content
 
-ASSET_FILES = (
-    "index.html",
-    "markdown.html",
-    "app.js",
-    "styles.css",
-    "marked.min.js",
-    "html2canvas.min.js",
-    "jspdf.umd.min.js",
-)
-ASSET_DIRS = ("templates", "skins", "help", "studio", "licenses")
-SAMPLE = APP_ROOT / "document" / "示例学习计划.md"
+PACK = ROOT / "packaging"
+BUILD = ROOT / "build" / "desktop"
+DIST = BUILD / "dist"
+RELEASE = ROOT / "release" / "qingye-jian"
+EXE_NAME = "QingyeJian"
+ICON = BUILD / "qingye-jian.ico"
 
 
 def run(cmd: list[str]) -> None:
     print(">", " ".join(cmd))
-    subprocess.check_call(cmd, cwd=APP_ROOT)
+    subprocess.check_call(cmd, cwd=ROOT)
 
 
 def pick_python() -> str:
@@ -44,7 +34,7 @@ def pick_python() -> str:
         try:
             subprocess.check_call(
                 [str(cand), "-c", "import pip"],
-                cwd=APP_ROOT,
+                cwd=ROOT,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -61,32 +51,25 @@ def main() -> None:
         counter += 1
         release = RELEASE.with_name(f"{RELEASE.name}-{counter}")
     py = pick_python()
-    sys.path.insert(0, str(PACK))
-    subprocess.check_call([py, str(PACK / "make_icon.py")], cwd=APP_ROOT)
+    BUILD.mkdir(parents=True, exist_ok=True)
+    subprocess.check_call([py, str(PACK / "make_icon.py")], cwd=ROOT)
     if not ICON.is_file():
         raise SystemExit("icon missing")
 
     try:
         subprocess.check_call(
             [py, "-c", "import PyInstaller"],
-            cwd=APP_ROOT,
+            cwd=ROOT,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
     except Exception:
         run([py, "-m", "pip", "install", "pyinstaller"])
 
-    # Clean previous build of this app
-    for path in (DIST / EXE_NAME, APP_ROOT / "build" / EXE_NAME):
-        if path.exists():
-            shutil.rmtree(path)
-
-    datas: list[str] = []
-    for name in ASSET_FILES:
-        datas += ["--add-data", f"{APP_ROOT / name};."]
-    for name in ASSET_DIRS:
-        datas += ["--add-data", f"{APP_ROOT / name};{name}"]
-    datas += ["--add-data", f"{SAMPLE};document"]
+    datas = ["--add-data", f"{WEB};web", "--add-data", f"{SAMPLE};document"]
+    for name, source in CONTENT.items():
+        if name != "licenses":
+            datas += ["--add-data", f"{source};{name}"]
 
     run(
         [
@@ -97,6 +80,10 @@ def main() -> None:
             "--clean",
             "--windowed",
             "--onedir",
+            "--specpath", str(BUILD),
+            "--workpath", str(BUILD / "work"),
+            "--distpath", str(DIST),
+            "--paths", str(ROOT),
             "--name",
             EXE_NAME,
             "--icon",
@@ -106,7 +93,7 @@ def main() -> None:
             "--hidden-import", "pythonnet",
             "--hidden-import", "clr_loader",
             "--hidden-import", "clr",
-            str(APP_ROOT / "desktop.py"),
+            str(ROOT / "app" / "desktop.py"),
         ]
     )
 
@@ -116,17 +103,7 @@ def main() -> None:
 
     release.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(built, release)
-    (release / "document").mkdir(exist_ok=True)
-    shutil.copy2(SAMPLE, release / "document" / SAMPLE.name)
-
-    # Also place assets beside the exe for immediate first run / easy editing
-    for name in ASSET_FILES:
-        shutil.copy2(APP_ROOT / name, release / name)
-    for name in ASSET_DIRS:
-        dest = release / name
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(APP_ROOT / name, dest)
+    copy_content(release)
 
     # Ship a single Chinese-named launcher (PyInstaller still builds as EXE_NAME).
     built_exe = release / f"{EXE_NAME}.exe"
@@ -140,7 +117,7 @@ def main() -> None:
         "青叶笺\n"
         "======\n\n"
         "双击「青叶笺.exe」即可启动（无黑色终端窗口）。\n"
-        "从模板馆选择样张，点击「使用模板」开始填写。点击「改版式」调整布局。\n"
+        "打开就能在纸上写。下次自动回到上次写的内页。点击「模板馆」挑选版式。\n"
         "手账自动保存在 %LOCALAPPDATA%\\QingyeJian 中，可从更多操作导出备份。\n"
         "Markdown 笔记保留在原工作区。关闭窗口前请确认已保存。\n\n"
         "导出 PDF：\n"

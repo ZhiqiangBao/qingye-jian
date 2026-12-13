@@ -287,6 +287,7 @@ function drawBody(box, n, o) {
 }
 export function renderPiece(n, options = {}) {
   const box = el("div", "piece kind-" + n.type);
+  if (n.role === "journal" && n.type === "text") box.classList.add("journal-body");
   box.dataset.item = n.id;
   position(box, n);
   drawBody(box, n, options);

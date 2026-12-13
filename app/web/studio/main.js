@@ -1,5 +1,8 @@
 import {
   book,
+  firstJournal,
+  lastBook,
+  writingPosition,
   page,
   item,
   duplicate,
@@ -31,12 +34,13 @@ const tools = $("#tools"),
   actions = $("#commands");
 let s,
   design,
+  lastVisit,
   entries = [],
   mode = "gallery",
   previousMode,
   archived = false,
   view = "sample";
-let spread = true,
+let spread = false,
   zoom = 0,
   focus = false,
   print,
@@ -63,7 +67,7 @@ function saveStatus(state, error) {
   saveState = state;
   const line = $("#saved");
   if (line) {
-    line.textContent = { saved: "已保存", pending: "保存中…", error: "未保存" }[state];
+    line.textContent = { saved: s?.doc.rev ? "已保存" : "自动保存", pending: "保存中…", error: "未保存" }[state];
     line.classList.toggle("danger", state === "error");
   }
   const alert = $("#alert");
@@ -77,12 +81,17 @@ function saveStatus(state, error) {
       button("backup", "导出备份")
     );
 }
-function activate(doc, next, index = 0) {
+function activate(doc, next, index = writingPosition(doc)) {
   s = new Session(doc, saveStatus, next !== "gallery");
   s.index = Math.min(index, doc.pages.length - 1);
+  spread = next === "gallery";
   design = new Designer(s, render, edit);
   saveStatus("saved");
   switchMode(next);
+}
+function rememberVisit() {
+  if (s && !isTemplate() && s.doc.rev && !s.doc.archived)
+    lastVisit = { book: s.doc.id, page: s.page.id };
 }
 function switchMode(next) {
   mode = next;
@@ -93,18 +102,40 @@ function switchMode(next) {
   if (s) s.selected = [];
   if (design) design.pen = false;
   render();
+  if (next === "fill") focusWriting();
+}
+function focusWriting() {
+  const field = stage.children[s.index - anchor()]?.querySelector("textarea.writing");
+  if (!field || isTemplate()) return;
+  field.focus({ preventScroll: true });
+  field.setSelectionRange(field.value.length, field.value.length);
+}
+async function write() {
+  if (s && !isTemplate()) {
+    if (mode !== "fill") switchMode("fill");
+    else focusWriting();
+    return;
+  }
+  await ready();
+  await refresh();
+  const recent = entries.find((e) => e.id === lastVisit?.book && e.kind === "book" && !e.archived) || lastBook(entries);
+  const doc = recent ? await openBook(recent.id) : firstJournal();
+  const index = doc.id === lastVisit?.book ? doc.pages.findIndex((p) => p.id === lastVisit.page) : -1;
+  activate(doc, "fill", index < 0 ? writingPosition(doc) : index);
 }
 async function refresh() {
   entries = await list();
 }
 async function gallery(id = presets[0].id) {
   await ready();
+  rememberVisit();
   await refresh();
   const doc = presets.find((t) => t.id === id) || (await openBook(id));
   activate(doc, "gallery");
 }
 async function shelf() {
   await ready();
+  rememberVisit();
   await refresh();
   s = null;
   switchMode("shelf");
@@ -146,6 +177,7 @@ function newDocument(kind) {
         doc.pages[0].items.push(
           item("text", vertical ? doc.w - 14 - w : 12, vertical ? 12 : 14, w, h, {
             label: "从这里开始写",
+            role: "journal",
             gap: 7,
             size: 4.9,
             direction: vertical ? "vertical-rl" : "horizontal-tb",
@@ -157,21 +189,29 @@ function newDocument(kind) {
     kind === "template" ? "开始设计" : "创建手账"
   );
 }
-function cloneDialog(kind) {
-  const template = kind === "template";
-  const name = input(template ? s.doc.title.slice(0, 114) + " · 版式" : ("我的" + s.doc.title).slice(0, 120));
+async function useTemplate() {
+  const source = s.doc;
+  await ready();
+  await refresh();
+  if (source !== s?.doc) return;
+  const titles = new Set(entries.filter((e) => e.kind === "book").map((e) => e.title));
+  const base = source.title.slice(0, 110);
+  let title = base;
+  for (let i = 2; titles.has(title); i++) title = base + " · " + i;
+  await create(duplicate(source, title, "book", true), "fill");
+}
+function saveTemplate() {
+  const name = input(s.doc.title.slice(0, 114) + " · 版式");
   name.maxLength = 120;
   name.required = true;
-  const message = template
-    ? "私人的填写、照片和手写笔迹会移除。固定文字、版式和模板示例会保留，请在分享前检查。"
-    : "保留页面设计与固定装饰，开始填写自己的内容。";
+  const message = "私人的填写、照片和手写笔迹会移除。固定文字、版式和模板示例会保留，请在分享前检查。";
   modal(
-    template ? "另存为我的模板" : "用此模板",
+    "另存为我的模板",
     [label("名称", name), el("p", "hint", message)],
     async () => {
-      await create(duplicate(s.doc, name.value.trim(), kind, true), template ? "design" : "fill");
+      await create(duplicate(s.doc, name.value.trim(), "template", true), "design");
     },
-    template ? "创建模板" : "开始填写"
+    "创建模板"
   );
 }
 function change(fn, kind = "page") {
@@ -188,6 +228,7 @@ function go(index) {
   }
   document.body.classList.remove("nav-open");
   render();
+  if (mode === "fill") focusWriting();
 }
 function insertPage(how) {
   if (s.doc.pages.length >= 2000) return note("单本手账最多可收录 2000 页");
@@ -197,6 +238,7 @@ function insertPage(how) {
     s.selected = [];
     if (how === "blank") mode = "design";
   }, "order");
+  if (mode === "fill") focusWriting();
 }
 async function chooseInsert() {
   await refresh();
@@ -370,7 +412,7 @@ function showShelf() {
         )
       );
       if (!archived && !search.value)
-        empty.append(button("gallery", "挑选模板", "pages", "primary"), button("new", "空白手账", "plus"));
+        empty.append(button("write", "直接写手账", "ink", "primary"), button("gallery", "挑选模板", "pages"));
       grid.append(empty);
     }
   };
@@ -392,7 +434,7 @@ function showShelf() {
   set(
     actions,
     button("import", "导入", "upload"),
-    button("markdown", "Markdown"),
+    button("markdown", "旧版笔记"),
     button("new", "新建手账", "plus", "primary")
   );
 }
@@ -463,13 +505,42 @@ function galleryList() {
   const header = row(el("h3", null, "模板馆"), ib("import", "导入手账或模板", "upload"));
   set(left, header);
   if (all.length > 6) left.append(search);
-  left.append(
-    nav,
-    button("new-template", "设计新模板", "plus", "soft"),
-    button("markdown", "Markdown 笔记", "text", "subtle")
-  );
+  left.append(nav, button("new-template", "设计新模板", "plus", "soft"));
   paint();
   nav.querySelector(".picked")?.scrollIntoView({ block: "nearest" });
+}
+function paperControls() {
+  const body = s.page.items.find((n) => n.type === "text" && !n.fixed &&
+    (n.role === "journal" || (s.page.items.length === 1 && n.label === "从这里开始写")));
+  if (!body) return;
+  const vertical = body.direction !== "horizontal-tb";
+  const direction = el("div", "seg direction");
+  for (const [key, text] of [["horizontal-tb", "横写"], ["vertical-rl", "竖写"]]) {
+    const b = button(() => {
+      if (body.direction !== key) {
+        change(() => {
+          body.direction = key;
+          for (const target of [s.page, body]) {
+            if (["lines", "columns"].includes(target.ruling))
+              target.ruling = key === "horizontal-tb" ? "lines" : "columns";
+          }
+        });
+      }
+      focusWriting();
+    }, text);
+    b.classList.toggle("picked", body.direction === key);
+    b.setAttribute("aria-pressed", String(body.direction === key));
+    direction.append(b);
+  }
+  const rule = vertical ? { columns: "竖栏纸" } : { lines: "横线纸" };
+  const target = body.ruling === "plain" && s.page.ruling !== "plain" ? s.page : body;
+  const paperType = select({ plain: "素纸", ...rule, grid: "方格纸", dots: "点阵纸" }, target.ruling);
+  paperType.setAttribute("aria-label", "本页底纸");
+  paperType.onchange = () => {
+    change(() => { target.ruling = paperType.value; });
+    focusWriting();
+  };
+  left.append(direction, paperType);
 }
 function pageList() {
   const nav = el("div", "nav-scroll");
@@ -497,12 +568,11 @@ function pageList() {
     nav.append(tab);
   }
   if (end < s.doc.pages.length) nav.append(button(() => go(end), "后面的页", "next"));
-  set(
-    left,
-    row(el("h3", null, "内页"), ib("pages", "管理页面", "more")),
-    nav,
-    button("add", "同版新页", "plus", "soft")
-  );
+  set(left, row(el("h3", null, "内页"), ib("pages", "管理页面", "more")), nav);
+  if (mode === "fill" && !isTemplate()) {
+    paperControls();
+    left.append(button("insert", "从模板加页", "pages", "soft"));
+  } else left.append(button("add", "同版新页", "plus", "soft"));
   if (s.doc.pages.length > 8) left.insertBefore(row(jump, el("small", null, "/ " + s.doc.pages.length)), nav);
   nav.scrollTop = scroll;
   nav.querySelector(".picked")?.scrollIntoView({ block: "nearest" });
@@ -603,6 +673,14 @@ function drawStage() {
       const actions = mode === "fill" ? { update: setContent, edit, check } : null;
       const sheet = paper(s.doc, s.doc.pages[i], { view, actions, design: mode === "design" });
       if (mode === "design") design.mount(sheet);
+      if (mode === "fill" && !isTemplate()) {
+        if (!s.doc.pages[i].items.length) {
+          sheet.append(button("start", "点这里开始写", "ink", "blank-start"));
+        }
+        sheet.addEventListener("click", (event) => {
+          if (event.target === sheet) sheet.querySelector(".journal-body textarea")?.focus();
+        });
+      }
       const choose = () => {
         if (s.index === i) return;
         s.index = i;
@@ -650,7 +728,7 @@ function controls() {
       actions,
       button("design", "改版式", "layout", "compact"),
       button("print", "打印预览", "print", "compact"),
-      button("use", "使用模板", null, "primary")
+      button("use", "用这份模板写", null, "primary")
     );
     if (!presetsOnly()) actions.append(ib("backup", "下载模板", "download"));
     galleryList();
@@ -684,10 +762,11 @@ function controls() {
     set(actions, ib("undo", "撤销", "undo"), ib("redo", "重做", "redo"));
     historyButtons();
     if (mode === "design") {
-      actions.append(button("fill", isTemplate() ? "填写示例" : "返回填写", "ink", "soft compact"));
+      actions.append(button("fill", isTemplate() ? "填写示例" : "返回书写", "ink", "soft compact"));
       design.toolbar(tools);
     } else actions.append(button("design", "改版式", "layout", "compact"));
-    if (isTemplate()) actions.append(button("use", "使用模板", null, "primary"));
+    if (isTemplate()) actions.append(button("use", "用这份模板写", null, "primary"));
+    else if (mode === "fill") actions.append(button("add", "加一页", "plus", "primary"));
     actions.append(button("print", "打印预览", "print", "compact"), ib("more", "更多操作", "more"));
     pageList();
   }
@@ -714,7 +793,7 @@ function controls() {
     scale.prepend(ib("spread", spread ? "单页" : "双页", spread ? "one" : "pages"));
   if (mode === "fill") scale.append(ib("focus", focus ? "退出专注" : "专注模式", "focus"));
   set(foot, detail, pager, scale);
-  foot.prepend(ib("nav", mode === "print" ? "打印设置" : mode === "gallery" ? "选择模板" : "查看内页", "menu"));
+  foot.prepend(button("nav", mode === "print" ? "设置" : mode === "gallery" ? "选模板" : "内页", "menu"));
   if (mode === "design") foot.append(ib("inspect", "图层属性", "layout"));
 }
 const dirtyThumbs = new Set();
@@ -732,7 +811,7 @@ function render() {
     .forEach((b) =>
       b.classList.toggle(
         "current",
-        b.dataset.do === (mode === "gallery" ? "gallery" : mode === "shelf" ? "shelf" : "")
+        b.dataset.do === (home ? "shelf" : isTemplate() ? "gallery" : "write")
       )
     );
   for (const section of [head, actions, tools, right]) set(section);
@@ -769,7 +848,7 @@ function more() {
   link("backup", isTemplate() ? "导出模板 .qyt" : "备份手账 .qyj", "download");
   if (!isTemplate()) link("md-export", "导出 Markdown 文字", "text");
   link("import", "导入手账、模板或 Markdown", "upload");
-  link("markdown", "打开 Markdown 编辑器", "text");
+  link("markdown", "旧版笔记（Markdown）", "one");
   if (isTemplate()) link("gallery", "返回模板馆", "back");
 }
 async function markdownExport() {
@@ -809,6 +888,20 @@ async function importFile(file) {
   }
 }
 const commands = {
+  write,
+  start: () => {
+    if (mode !== "fill" || s.page.items.length) return;
+    change(() => {
+      s.page.items.push(item("text", 12, 12, s.doc.w - 24, s.doc.h - 24, {
+        role: "journal",
+        label: "从这里开始写",
+        direction: s.page.ruling === "columns" ? "vertical-rl" : "horizontal-tb",
+        gap: s.page.gap,
+        size: 4.9,
+      }));
+    });
+    focusWriting();
+  },
   shelf: () => {
     archived = false;
     return shelf();
@@ -816,8 +909,8 @@ const commands = {
   gallery: () => gallery(),
   new: () => newDocument("book"),
   "new-template": () => newDocument("template"),
-  use: () => cloneDialog("book"),
-  template: () => cloneDialog("template"),
+  use: useTemplate,
+  template: saveTemplate,
   design: async () => {
     if (mode !== "gallery") return switchMode("design");
     if (!presetsOnly()) return open(s.doc.id);
@@ -830,8 +923,10 @@ const commands = {
   prev: () => go(mode === "print" ? printAt - 1 : anchor() - columns()),
   next: () => go(mode === "print" ? printAt + 1 : anchor() + columns()),
   add: () => insertPage("same"),
+  insert: chooseInsert,
   more,
   save: async () => {
+    if (!s.doc.rev && !s.writer.busy) s.writer.change();
     await ready();
     note("已保存到本机");
   },
@@ -1019,9 +1114,7 @@ if (!demo) {
 async function init() {
   if (new URLSearchParams(location.search).has("open")) return;
   try {
-    await refresh();
-    if (entries.some((e) => e.kind === "book" && !e.archived)) switchMode("shelf");
-    else activate(presets[0], "gallery");
+    await write();
   } catch (err) {
     activate(presets[0], "gallery");
     ask(

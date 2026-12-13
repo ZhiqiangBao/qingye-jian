@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """青叶笺 local editor server.
 
-App files live in APP_ROOT (this folder).
-Markdown documents can be browsed anywhere under a configurable workspace root
-(default: parent of this folder, usually D:\\document).
+Static files are served from web/. The default Markdown workspace stays
+beside the packaged executable or in the repository's document/ folder.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import mimetypes
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,13 +20,13 @@ import threading
 import time
 import uuid
 import webbrowser
-import sqlite3
-import journal_store
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from shutil import which
 from urllib.parse import parse_qs, quote, unquote, urlparse
+
+from app import journal_store
 
 
 def is_frozen() -> bool:
@@ -37,7 +37,7 @@ def resolve_app_root() -> Path:
     """Writable app directory: next to the .exe when packaged, else this repo folder."""
     if is_frozen():
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return Path(__file__).resolve().parents[1]
 
 
 def bundled_root() -> Path | None:
@@ -49,9 +49,11 @@ def bundled_root() -> Path | None:
 
 
 APP_ROOT = resolve_app_root()
-TEMPLATES_DIR = APP_ROOT / "templates"
-SKINS_DIR = APP_ROOT / "skins"
-HELP_DIR = APP_ROOT / "help"
+WEB_ROOT = (bundled_root() or Path(__file__).resolve().parent) / "web"
+RESOURCES = APP_ROOT if is_frozen() else APP_ROOT / "app" / "resources"
+TEMPLATES_DIR = RESOURCES / "templates"
+SKINS_DIR = RESOURCES / "skins"
+HELP_DIR = (APP_ROOT if is_frozen() else APP_ROOT / "docs") / "help"
 CONFIG_PATH = APP_ROOT / "workspace.json"
 DEFAULT_HELP_DOC = "编辑技巧.md"
 HOST = "127.0.0.1"
@@ -63,16 +65,8 @@ STARTUP_GRACE_SEC = 15.0
 _last_client_seen = time.monotonic()
 _shutdown_deadline: float | None = None
 _client_lock = threading.Lock()
-SEED_DIRS = ("templates", "skins", "help", "document", "studio")
-SEED_FILES = (
-    "index.html",
-    "markdown.html",
-    "app.js",
-    "styles.css",
-    "marked.min.js",
-    "html2canvas.min.js",
-    "jspdf.umd.min.js",
-)
+SEED_DIRS = ("templates", "skins", "help", "document")
+EXPORT_FILE = re.compile(r"__export_(?:preview_[a-f0-9]{12}|[a-f0-9]{32})\.html")
 
 SAFE_FILE = re.compile(r"^[^\\/:*?\"<>|\r\n]+$", re.IGNORECASE)
 SAFE_SKIN_ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
@@ -1052,20 +1046,14 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
-        # Static assets from APP_ROOT only (not workspace docs)
+        # Serve only the web tree and temporary, uniquely named print previews.
         rel = unquote(path.lstrip("/")) or "index.html"
-        if ".." in rel.replace("\\", "/").split("/"):
-            self._send_json(400, {"error": "invalid path"})
+        base = APP_ROOT if EXPORT_FILE.fullmatch(rel) else WEB_ROOT
+        static_path = (base / rel).resolve()
+        if not static_path.is_relative_to(base) or (base == APP_ROOT and static_path.parent != base):
+            self._send_json(403, {"error": "invalid asset path"})
             return
-        static_path = (APP_ROOT / rel).resolve()
-        studio_asset = (static_path.parent == APP_ROOT / "studio"
-                        and static_path.suffix.lower() in {".js", ".css", ".svg", ".webp"})
-        if static_path.parent != APP_ROOT and static_path != APP_ROOT and not studio_asset:
-            self._send_json(403, {"error": "nested app static is limited"})
-            return
-        if static_path.is_dir():
-            static_path = APP_ROOT / "index.html"
-        if not static_path.is_file() or (static_path.parent != APP_ROOT and not studio_asset):
+        if not static_path.is_file():
             self._send_json(404, {"error": "not found"})
             return
         ctype = {
@@ -1338,20 +1326,10 @@ def log_line(message: str) -> None:
 
 
 def seed_runtime_files() -> None:
-    """Ensure UI + default assets exist beside the executable."""
+    """Only copy missing editable defaults. Web assets stay in the bundle."""
     source = bundled_root()
     if source is None:
-        TEMPLATES_DIR.mkdir(exist_ok=True)
-        SKINS_DIR.mkdir(exist_ok=True)
-        HELP_DIR.mkdir(exist_ok=True)
-        (APP_ROOT / "document").mkdir(exist_ok=True)
         return
-
-    for name in SEED_FILES:
-        dest = APP_ROOT / name
-        src = source / name
-        if src.is_file() and not dest.is_file():
-            shutil.copy2(src, dest)
 
     for dirname in SEED_DIRS:
         src_dir = source / dirname

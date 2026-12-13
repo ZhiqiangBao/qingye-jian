@@ -35,6 +35,7 @@ export class Session {
   }
   changed(kind = "page") {
     if (!this.writer) throw new Error("样张只读");
+    if (this.doc.kind === "book") this.doc.resumePage = this.page.id;
     this.writer.change(kind === "page" ? [this.page.id] : this.doc.pages.map((p) => p.id));
   }
   restore(back = true) {
